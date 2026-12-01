@@ -34,8 +34,20 @@ import java.nio.charset.CodingErrorAction;
  */
 class TextInputStream extends InputStream {
 
+    // chars copied at once from the text into the window: enough to amortize an encode call,
+    // small enough not to weigh on the allocation of each body written
+    private static final int WINDOW_SIZE = 256;
+
     private final CharsetEncoder encoder;
+    private final CharSequence text;
+    private final int length;
+    // The encoder reads an array-backed window rather than CharBuffer.wrap(text): for a read-only
+    // CharBuffer the JDK encoders take their char-by-char loop, without the ASCII fast path.
+    private final char[] window;
+    // the chars of the window not encoded yet
     private final CharBuffer cbuf;
+    // index in text of the first char not copied into the window
+    private int textPos;
     private final ByteBuffer bbuf;
 
     private int mark = -1;
@@ -51,17 +63,65 @@ class TextInputStream extends InputStream {
             .onUnmappableCharacter(CodingErrorAction.REPLACE);
         this.bbuf = ByteBuffer.allocate(bufferSize);
         this.bbuf.flip();
-        this.cbuf = CharBuffer.wrap(s);
+        this.text = s;
+        this.length = s.length();
+        this.window = new char[Math.max(2, Math.min(this.length, WINDOW_SIZE))];
+        this.cbuf = CharBuffer.wrap(this.window);
+        this.cbuf.limit(0);
+        this.textPos = 0;
+    }
+
+    // index in text of the first char not encoded yet
+    private int position() {
+        return this.textPos - this.cbuf.remaining();
+    }
+
+    // Moves the chars not encoded yet (a high surrogate waiting for its low one) to the start of
+    // the window, and fills the rest from the text
+    private void refillWindow() {
+        int remaining = this.cbuf.remaining();
+        System.arraycopy(this.window, this.cbuf.position(), this.window, 0, remaining);
+        int n = Math.min(this.window.length - remaining, this.length - this.textPos);
+        if (this.text instanceof String) {
+            ((String) this.text).getChars(this.textPos, this.textPos + n, this.window, remaining);
+        } else {
+            for (int i = 0; i < n; i++) {
+                this.window[remaining + i] = this.text.charAt(this.textPos + i);
+            }
+        }
+        this.textPos += n;
+        this.cbuf.clear();
+        this.cbuf.limit(remaining + n);
+    }
+
+    // Forgets the window and goes on encoding from the given index of the text
+    private void moveTo(int pos) {
+        this.textPos = pos;
+        this.cbuf.clear();
+        this.cbuf.limit(0);
     }
 
     private void fillBuffer() throws CharacterCodingException {
         this.bbuf.compact();
-        if (!this.encoded) {
-            CoderResult result = this.encoder.encode(this.cbuf, this.bbuf, true);
+        while (!this.encoded) {
+            if (!this.cbuf.hasRemaining()) {
+                refillWindow();
+            }
+            boolean endOfInput = this.textPos == this.length;
+            CoderResult result = this.encoder.encode(this.cbuf, this.bbuf, endOfInput);
             if (result.isError()) {
                 result.throwException();
             }
-            this.encoded = result.isUnderflow();
+            if (!result.isUnderflow()) {
+                // the byte buffer is full
+                break;
+            }
+            if (endOfInput) {
+                this.encoded = true;
+            } else {
+                // the window is consumed, but for a char the encoder needs the next one for
+                refillWindow();
+            }
         }
         if (this.encoded && !this.flushed) {
             CoderResult result = this.encoder.flush(this.bbuf);
@@ -135,29 +195,29 @@ class TextInputStream extends InputStream {
 
     @Override
     public long skip(long n) throws IOException {
-        int skipped = 0;
-        while (n > 0 && this.cbuf.hasRemaining()) {
-            this.cbuf.get();
-            n--;
-            skipped++;
+        if (n <= 0) {
+            return 0;
         }
+        int pos = position();
+        int skipped = (int) Math.min(n, this.length - pos);
+        moveTo(pos + skipped);
         return skipped;
     }
 
     @Override
     public int available() throws IOException {
-        return this.cbuf.remaining();
+        return this.length - position();
     }
 
     @Override
     public void mark(int readlimit) {
-        this.mark = this.cbuf.position();
+        this.mark = position();
     }
 
     @Override
     public void reset() throws IOException {
         if (this.mark != -1) {
-            this.cbuf.position(this.mark);
+            moveTo(this.mark);
             this.mark = -1;
             this.encoder.reset();
             this.encoded = false;
