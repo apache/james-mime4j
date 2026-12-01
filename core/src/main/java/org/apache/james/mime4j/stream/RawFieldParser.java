@@ -405,6 +405,91 @@ public class RawFieldParser {
     private static final long QUOTE = 1L << '\"';
 
     /**
+     * The delimiters of a BitSet as bit masks: ASCII below 64, ASCII from 64, and whether a
+     * delimiter is not ASCII. Immutable: shared between threads through {@link #stopMasks}.
+     */
+    private static final class StopMasks {
+        private static final StopMasks NONE = new StopMasks(null, null, 0L, 0L, false);
+
+        // the BitSet the masks were computed for, compared by identity
+        private final BitSet source;
+        // its content then, should a caller have changed it since
+        private final BitSet snapshot;
+        private final long low;
+        private final long high;
+        private final boolean nonAscii;
+
+        private StopMasks(BitSet source, BitSet snapshot, long low, long high, boolean nonAscii) {
+            this.source = source;
+            this.snapshot = snapshot;
+            this.low = low;
+            this.high = high;
+            this.nonAscii = nonAscii;
+        }
+
+        static StopMasks of(BitSet delimiters) {
+            long low = 0L;
+            long high = 0L;
+            boolean nonAscii = false;
+            for (int d = delimiters.nextSetBit(0); d >= 0; d = delimiters.nextSetBit(d + 1)) {
+                if (d < 64) {
+                    low |= 1L << d;
+                } else if (d < 128) {
+                    high |= 1L << (d - 64);
+                } else {
+                    nonAscii = true;
+                    break;
+                }
+            }
+            // not clone(): it trims the words of a non-sticky source, a write to a set shared
+            // between threads. or() only reads it.
+            BitSet snapshot = new BitSet();
+            snapshot.or(delimiters);
+            return new StopMasks(delimiters, snapshot, low, high, nonAscii);
+        }
+
+        boolean matches(BitSet delimiters) {
+            // BitSet#equals compares a word or two for ASCII sets: cheaper than rebuilding the masks
+            return source == delimiters && snapshot.equals(delimiters);
+        }
+    }
+
+    private static final int STOP_MASKS_CACHE_SIZE = 16;
+    // the shortest ASCII run appended through a String rather than char by char
+    private static final int BULK_APPEND_MIN = 16;
+    // The masks of the last delimiter sets: a parser runs one copyRun per word with the same few
+    // sets, mostly static final ones (LenientAddressParser has 10), plus the union built once by
+    // each parseMailboxes / parseAddress entry: room for the static sets and a few of those.
+    // Racy on purpose: entries are immutable, a lost update only computes the masks again. The
+    // delimiter sets are only read.
+    private final StopMasks[] stopMasks = new StopMasks[STOP_MASKS_CACHE_SIZE];
+    private int nextStopMasks = 0;
+    // the entry found by the last lookup, checked first
+    private StopMasks lastStopMasks = StopMasks.NONE;
+
+    private StopMasks stopMasks(final BitSet delimiters) {
+        if (delimiters == null) {
+            return StopMasks.NONE;
+        }
+        // the words of a value mostly run to the same delimiters as the word before
+        final StopMasks last = this.lastStopMasks;
+        if (last.matches(delimiters)) {
+            return last;
+        }
+        final StopMasks[] cache = this.stopMasks;
+        for (StopMasks masks : cache) {
+            if (masks != null && masks.matches(delimiters)) {
+                this.lastStopMasks = masks;
+                return masks;
+            }
+        }
+        StopMasks masks = StopMasks.of(delimiters);
+        cache[nextStopMasks++ & (STOP_MASKS_CACHE_SIZE - 1)] = masks;
+        this.lastStopMasks = masks;
+        return masks;
+    }
+
+    /**
      * Copies the run of bytes from the cursor to the first whitespace, '(', '"' when
      * <code>stopAtQuote</code>, or delimiter. CR and LF are deleted, as by MimeUtil#unfold: the
      * word goes on. A run holding a non-ASCII byte is decoded as UTF-8.
@@ -413,21 +498,10 @@ public class RawFieldParser {
      */
     private void copyRun(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final StringBuilder dst, final boolean stopAtQuote) {
-        long stopLow = WSP_OR_COMMENT | (stopAtQuote ? QUOTE : 0L);
-        long stopHigh = 0L;
-        boolean nonAsciiDelimiters = false;
-        if (delimiters != null) {
-            for (int d = delimiters.nextSetBit(0); d >= 0; d = delimiters.nextSetBit(d + 1)) {
-                if (d < 64) {
-                    stopLow |= 1L << d;
-                } else if (d < 128) {
-                    stopHigh |= 1L << (d - 64);
-                } else {
-                    nonAsciiDelimiters = true;
-                    break;
-                }
-            }
-        }
+        final StopMasks masks = stopMasks(delimiters);
+        final long stopLow = masks.low | WSP_OR_COMMENT | (stopAtQuote ? QUOTE : 0L);
+        final long stopHigh = masks.high;
+        final boolean nonAsciiDelimiters = masks.nonAscii;
         final int indexFrom = cursor.getPos();
         final int indexTo = cursor.getUpperBound();
         boolean nonAscii = false;
@@ -467,13 +541,25 @@ public class RawFieldParser {
             dst.append(ContentUtil.decode(StandardCharsets.UTF_8, dstRaw));
             return;
         }
-        dst.ensureCapacity(dst.length() + (end - indexFrom));
         if (!lineBreak) {
+            if (end == indexFrom) {
+                return;
+            }
+            if (end - indexFrom >= BULK_APPEND_MIN && buf instanceof ByteArrayBuffer) {
+                // a long ASCII run appended in one copy rather than a capacity check per char. Not
+                // a short one: the String would cost more than the loop (10 000 one-char runs of
+                // unclosed domain literals allocated 5 times as much)
+                dst.append(new String(((ByteArrayBuffer) buf).buffer(), indexFrom, end - indexFrom,
+                    StandardCharsets.ISO_8859_1));
+                return;
+            }
+            dst.ensureCapacity(dst.length() + (end - indexFrom));
             for (int j = indexFrom; j < end; j++) {
                 dst.append((char) (buf.byteAt(j) & 0xff));
             }
             return;
         }
+        dst.ensureCapacity(dst.length() + (end - indexFrom));
         for (int j = indexFrom; j < end; j++) {
             char c = (char) (buf.byteAt(j) & 0xff);
             if (!isLineBreak(c)) {
