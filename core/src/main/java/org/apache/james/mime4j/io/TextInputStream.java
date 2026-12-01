@@ -48,7 +48,8 @@ class TextInputStream extends InputStream {
     private final CharBuffer cbuf;
     // index in text of the first char not copied into the window
     private int textPos;
-    private final ByteBuffer bbuf;
+    // grown when it cannot hold the bytes of a single char, or the end of a stateful encoding
+    private ByteBuffer bbuf;
 
     private int mark = -1;
     // encode(..., true) consumed all the input
@@ -113,6 +114,11 @@ class TextInputStream extends InputStream {
                 result.throwException();
             }
             if (!result.isUnderflow()) {
+                if (this.bbuf.position() == 0) {
+                    // nothing written: the buffer cannot hold the bytes of the next char
+                    growBuffer();
+                    continue;
+                }
                 // the byte buffer is full
                 break;
             }
@@ -123,14 +129,25 @@ class TextInputStream extends InputStream {
                 refillWindow();
             }
         }
-        if (this.encoded && !this.flushed) {
+        while (this.encoded && !this.flushed) {
             CoderResult result = this.encoder.flush(this.bbuf);
             if (result.isError()) {
                 result.throwException();
             }
             this.flushed = result.isUnderflow();
+            if (!this.flushed && this.bbuf.position() == 0) {
+                // nothing written: the buffer cannot hold the final bytes
+                growBuffer();
+                continue;
+            }
+            break;
         }
         this.bbuf.flip();
+    }
+
+    // Called in write mode with nothing written: no byte is lost
+    private void growBuffer() {
+        this.bbuf = ByteBuffer.allocate(Math.max(8, this.bbuf.capacity() * 2));
     }
 
     private boolean atEnd() {

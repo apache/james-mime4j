@@ -248,6 +248,25 @@ public class TextInputStreamTest {
         Assert.assertEquals(0, in.skip(10));
     }
 
+    // A buffer smaller than the bytes of one char made read() loop forever
+    @Test(timeout = 10000)
+    public void shouldEncodeACharLargerThanTheBuffer() throws Exception {
+        String text = "a\u20ac\ud83d\ude00b";
+        Assert.assertArrayEquals(text.getBytes(Charsets.UTF_8), drain(new TextInputStream(text, Charsets.UTF_8, 1)));
+
+        InputStream in = new TextInputStream(text, Charsets.UTF_8, 2);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            out.write(b);
+        }
+        Assert.assertArrayEquals(text.getBytes(Charsets.UTF_8), out.toByteArray());
+
+        Charset iso2022jp = Charset.forName("ISO-2022-JP");
+        String kanji = "\u3053\u3093";
+        Assert.assertArrayEquals(kanji.getBytes(iso2022jp), drain(new TextInputStream(kanji, iso2022jp, 1)));
+    }
+
     private static byte[] drain(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[100];
