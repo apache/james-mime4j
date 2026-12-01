@@ -197,6 +197,31 @@ public class Base64InputStream extends InputStream {
             // decode buffer
 
             while (position < size && index < to) {
+                if (sextets == 0) {
+                    // fast path: four chars of the alphabet give three bytes
+                    final byte[] enc = encoded;
+                    final int[] table = BASE64_DECODE;
+                    final int n = size - 3;
+                    final int last = to - 3;
+                    int p = position;
+                    while (p < n && index <= last) {
+                        int bits = table[enc[p] & 0xff] << 18 | table[enc[p + 1] & 0xff] << 12
+                                | table[enc[p + 2] & 0xff] << 6 | table[enc[p + 3] & 0xff];
+                        if (bits < 0) {
+                            // a pad, a line break, a blank or a bad byte: the per-char loop handles it
+                            break;
+                        }
+                        buffer[index++] = (byte) (bits >> 16);
+                        buffer[index++] = (byte) (bits >> 8);
+                        buffer[index++] = (byte) bits;
+                        p += 4;
+                    }
+                    position = p;
+                    if (position == size || index == to) {
+                        break;
+                    }
+                }
+
                 int value = encoded[position++] & 0xff;
 
                 if (value == BASE64_PAD) {
