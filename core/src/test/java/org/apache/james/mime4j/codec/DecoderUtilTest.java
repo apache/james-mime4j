@@ -281,6 +281,27 @@ public class DecoderUtilTest {
             () -> DecoderUtil.decodeEncodedWords("=?us-ascii?B?YWJ?=", DecodeMonitor.STRICT));
     }
 
+    // The bytes of the words decoded before a word left encoded were written after it
+    @Test
+    public void aWordLeftEncodedShouldComeAfterTheWordsDecodedBeforeIt() {
+        // fails the base64 decoder, then leaves the word encoded
+        DecodeMonitor monitor = new DecodeMonitor() {
+            @Override
+            public boolean warn(String error, String dropDesc) {
+                return error.startsWith("Unexpected");
+            }
+
+            @Override
+            public boolean isListening() {
+                return true;
+            }
+        };
+        Assert.assertEquals("A=?utf-8?B?Q===?=",
+            DecoderUtil.decodeEncodedWords("=?utf-8?B?QQ==?= =?utf-8?B?Q===?=", monitor));
+        Assert.assertEquals("AB=?utf-8?B?Q===?=C",
+            DecoderUtil.decodeEncodedWords("=?utf-8?B?QQ==?= =?utf-8?B?Qg==?= =?utf-8?B?Q===?= =?utf-8?B?Qw==?=", monitor));
+    }
+
     private static String randomText(Random random, String alphabet) {
         int length = random.nextInt(13);
         StringBuilder sb = new StringBuilder(length);

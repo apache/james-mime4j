@@ -434,6 +434,8 @@ public class DecoderUtil {
                 }
                 if (!tryDecodeEncodedWord(mimeCurCharset, curEncoding, encodedText, monitor, fallback,
                         charsetOverrides, out)) {
+                    // the words decoded before it come first
+                    appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
                     sb.append(body, startPattern, encodedTextEnd + 2);
                 }
                 position = encodedTextEnd + 2;
