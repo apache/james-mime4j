@@ -419,7 +419,7 @@ public class DecoderUtil {
                 String curEncoding = body.substring(charsetEnd + 1, encodingEnd);
                 String encodedText = body.substring(encodingEnd + 1, encodedTextEnd);
 
-                if (!mimeCharset.isEmpty() && !mimeCurCharset.equals(mimeCharset)){
+                if (!mimeCurCharset.equals(mimeCharset)){
                     appendStringBuffer(out, sb, charset);
                 }
 

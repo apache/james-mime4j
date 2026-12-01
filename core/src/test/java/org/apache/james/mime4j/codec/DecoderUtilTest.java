@@ -186,6 +186,12 @@ public class DecoderUtilTest {
     }
 
     @Test
+    public void aWordWithAnEmptyCharsetShouldNotBeDecodedWithTheCharsetOfTheNextWord() {
+        Assert.assertEquals("\u00e9\u00e9", DecoderUtil.decodeEncodedWords("=??Q?=E9?= =?utf-8?Q?=C3=A9?=",
+            DecodeMonitor.SILENT, StandardCharsets.ISO_8859_1, new HashMap<Charset, Charset>()));
+    }
+
+    @Test
     public void testAllowsForOverriddingCharsets() {
         HashMap<Charset, Charset> overrides = new HashMap<Charset, Charset>();
         overrides.put(Charset.forName("ISO-8859-1"), Charset.forName("WINDOWS-1252"));
