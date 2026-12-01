@@ -22,6 +22,9 @@ import com.google.common.collect.Lists;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -286,5 +289,49 @@ public class MessageMatcherTest {
             .build();
         assertThat(messageMatcher.messageMatches(
             new ByteArrayInputStream(sb.toString().getBytes(StandardCharsets.US_ASCII)))).isTrue();
+    }
+
+    private static String upperCase(String text) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            sb.append(Character.toUpperCase(text.charAt(i)));
+        }
+        return sb.toString();
+    }
+
+    @Test
+    public void caseInsensitiveSearchShouldFoldEveryCharWithCharacterToUpperCase() throws Exception {
+        String alphabet = "aAbBzZ09 \u00e9\u00c9\u00df\u00ff\u0178\u00b5\u039c\u03bc\ufffd\u0131iI\u0130\u01c5\u01c6";
+        Random random = new Random(7);
+        for (int round = 0; round < 3000; round++) {
+            StringBuilder text = new StringBuilder();
+            int length = random.nextInt(round % 100 == 0 ? 9000 : 60);
+            for (int i = 0; i < length; i++) {
+                text.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            }
+            List<CharSequence> needles = new ArrayList<>();
+            int count = 1 + random.nextInt(3);
+            for (int n = 0; n < count; n++) {
+                StringBuilder needle = new StringBuilder();
+                int needleLength = 1 + random.nextInt(3);
+                for (int i = 0; i < needleLength; i++) {
+                    needle.append(alphabet.charAt(random.nextInt(alphabet.length())));
+                }
+                needles.add(needle.toString());
+            }
+            boolean expected = true;
+            for (CharSequence needle : needles) {
+                expected &= upperCase(text.toString()).contains(upperCase(needle.toString()));
+            }
+            MessageMatcher messageMatcher = MessageMatcher.builder()
+                .searchContents(needles)
+                .caseInsensitive(true)
+                .ignoringMime(true)
+                .build();
+            InputStream input = new ByteArrayInputStream(text.toString().getBytes(StandardCharsets.UTF_8));
+            assertThat(messageMatcher.messageMatches(input))
+                .as("%s in %s", needles, text)
+                .isEqualTo(expected);
+        }
     }
 }
