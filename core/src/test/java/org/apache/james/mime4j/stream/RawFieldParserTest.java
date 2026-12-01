@@ -26,6 +26,9 @@ import org.apache.james.mime4j.util.ContentUtil;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 
 public class RawFieldParserTest {
@@ -592,10 +595,10 @@ public class RawFieldParserTest {
         // other parameters keep the backslash before an ordinary character, as before
         org.junit.Assert.assertEquals("a\\bc", body.getParams().get(1).getValue());
     }
-    // The masks of a delimiter set are cached: a set changed by its caller must not be stale
+    // A plain BitSet may be changed by its caller between two calls: its masks must not be stale
     @Test
     public void copyContentShouldSeeADelimiterSetChangedBetweenCalls() throws Exception {
-        java.util.BitSet delimiters = RawFieldParser.INIT_BITSET(':');
+        BitSet delimiters = RawFieldParser.INIT_BITSET(':');
         ByteSequence raw = ContentUtil.encode("ab;cd:ef");
 
         StringBuilder dst = new StringBuilder();
@@ -614,7 +617,7 @@ public class RawFieldParserTest {
     }
 
     @Test
-    public void copyContentShouldHandleMoreDelimiterSetsThanTheCacheHolds() throws Exception {
+    public void copyContentShouldHandleManyDelimiterSets() throws Exception {
         ByteSequence raw = ContentUtil.encode("abcdefghijklmnop");
         for (int round = 0; round < 3; round++) {
             for (char c = 'b'; c <= 'p'; c++) {
@@ -636,4 +639,56 @@ public class RawFieldParserTest {
         Assert.assertEquals(word.length(), cursor.getPos());
     }
 
+
+    @Test
+    public void delimitersShouldStopAtTheSameCharsAsTheirBitSet() throws Exception {
+        String text = "a\u00e9b;c=d:e\u00ffz~f g";
+        ByteSequence raw = ContentUtil.encode(StandardCharsets.UTF_8, text);
+        int[][] sets = {{}, {';'}, {'=', ';'}, {':'}, {'~'}, {'z', 127}, {0xc3}, {0xbf, ';'}};
+        for (int[] chars : sets) {
+            BitSet plain = RawFieldParser.INIT_BITSET(chars);
+            RawFieldParser.Delimiters delimiters = RawFieldParser.Delimiters.of(chars);
+            Assert.assertEquals(plain, delimiters);
+            for (int c = 0; c < 300; c++) {
+                Assert.assertEquals(plain.get(c), delimiters.get(c));
+            }
+            for (int from = 0; from < raw.length(); from++) {
+                StringBuilder expected = new StringBuilder();
+                ParserCursor expectedCursor = new ParserCursor(from, raw.length());
+                parser.copyContent(raw, expectedCursor, plain, expected);
+                StringBuilder actual = new StringBuilder();
+                ParserCursor actualCursor = new ParserCursor(from, raw.length());
+                parser.copyContent(raw, actualCursor, delimiters, actual);
+                Assert.assertEquals(expected.toString(), actual.toString());
+                Assert.assertEquals(expectedCursor.getPos(), actualCursor.getPos());
+            }
+        }
+    }
+
+    @Test
+    public void delimitersShouldNotChange() {
+        RawFieldParser.Delimiters delimiters = RawFieldParser.Delimiters.of(':', ';');
+        BitSet other = RawFieldParser.INIT_BITSET(',');
+        List<Runnable> changes = Arrays.asList(
+            () -> delimiters.set(','), () -> delimiters.set(',', true), () -> delimiters.set(1, 3),
+            () -> delimiters.set(1, 3, true), () -> delimiters.clear(':'), () -> delimiters.clear(1, 100),
+            delimiters::clear, () -> delimiters.flip(','), () -> delimiters.flip(1, 3),
+            () -> delimiters.and(other), () -> delimiters.or(other), () -> delimiters.xor(other),
+            () -> delimiters.andNot(other));
+        for (Runnable change : changes) {
+            try {
+                change.run();
+                Assert.fail("Delimiters changed");
+            } catch (UnsupportedOperationException expected) {
+                // expected
+            }
+        }
+        Assert.assertEquals(RawFieldParser.INIT_BITSET(':', ';'), delimiters);
+
+        BitSet copy = (BitSet) delimiters.clone();
+        copy.set(',');
+        Assert.assertTrue(copy.get(','));
+        Assert.assertFalse(delimiters.get(','));
+        Assert.assertSame(delimiters, RawFieldParser.Delimiters.of(delimiters));
+    }
 }

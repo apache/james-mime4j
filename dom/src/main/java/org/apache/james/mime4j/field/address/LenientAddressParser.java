@@ -52,15 +52,15 @@ public class LenientAddressParser implements AddressParser {
     private static final int COLON             = ':';
     private static final int SEMICOLON         = ';';
 
-    private static final BitSet AT_AND_CLOSING_BRACKET = RawFieldParser.INIT_BITSET(AT, CLOSING_BRACKET);
-    private static final BitSet CLOSING_BRACKET_ONLY   = RawFieldParser.INIT_BITSET(CLOSING_BRACKET);
-    private static final BitSet COMMA_ONLY             = RawFieldParser.INIT_BITSET(COMMA);
-    private static final BitSet COLON_ONLY             = RawFieldParser.INIT_BITSET(COLON);
-    private static final BitSet SEMICOLON_ONLY         = RawFieldParser.INIT_BITSET(SEMICOLON);
+    private static final BitSet AT_AND_CLOSING_BRACKET = RawFieldParser.Delimiters.of(AT, CLOSING_BRACKET);
+    private static final BitSet CLOSING_BRACKET_ONLY   = RawFieldParser.Delimiters.of(CLOSING_BRACKET);
+    private static final BitSet COMMA_ONLY             = RawFieldParser.Delimiters.of(COMMA);
+    private static final BitSet COLON_ONLY             = RawFieldParser.Delimiters.of(COLON);
+    private static final BitSet SEMICOLON_ONLY         = RawFieldParser.Delimiters.of(SEMICOLON);
     // "@" too: route domains may follow each other with no comma ("@a@b:"), as for the strict parser
-    private static final BitSet ROUTE_STOP             = RawFieldParser.INIT_BITSET(COMMA, COLON, AT);
-    private static final BitSet MAILBOX_STOP           = RawFieldParser.INIT_BITSET(AT, OPENING_BRACKET);
-    private static final BitSet ADDRESS_STOP           = RawFieldParser.INIT_BITSET(COLON, AT, OPENING_BRACKET);
+    private static final BitSet ROUTE_STOP             = RawFieldParser.Delimiters.of(COMMA, COLON, AT);
+    private static final BitSet MAILBOX_STOP           = RawFieldParser.Delimiters.of(AT, OPENING_BRACKET);
+    private static final BitSet ADDRESS_STOP           = RawFieldParser.Delimiters.of(COLON, AT, OPENING_BRACKET);
     private static final BitSet BRACKETED_ROUTE_STOP   = union(ROUTE_STOP, CLOSING_BRACKET_ONLY);
     private static final BitSet ADDRESS_IN_LIST_STOP   = union(ADDRESS_STOP, COMMA_ONLY);
 
@@ -69,7 +69,8 @@ public class LenientAddressParser implements AddressParser {
 
     /**
      * Returns the union of a stop set with optional extra delimiters, sharing the
-     * base set when there is nothing to add. Callers must not mutate the result.
+     * base set when there is nothing to add. The result is a snapshot that cannot change:
+     * its masks are computed once, here, for all the words read up to it.
      */
     private static BitSet union(final BitSet base, final BitSet delimiters) {
         if (delimiters == null) {
@@ -78,7 +79,7 @@ public class LenientAddressParser implements AddressParser {
         BitSet result = new BitSet();
         result.or(base);
         result.or(delimiters);
-        return result;
+        return RawFieldParser.Delimiters.of(result);
     }
 
     public static final LenientAddressParser DEFAULT = new LenientAddressParser(DecodeMonitor.SILENT);

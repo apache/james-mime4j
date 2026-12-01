@@ -39,7 +39,7 @@ import org.apache.james.mime4j.util.ContentUtil;
 public class ContentLanguageFieldLenientImpl extends AbstractField implements ContentLanguageField {
 
     private final static int   COMMA = ',';
-    private final static BitSet DELIM = RawFieldParser.INIT_BITSET(COMMA);
+    private final static BitSet DELIM = RawFieldParser.Delimiters.of(COMMA);
 
     private boolean parsed = false;
     private List<String> languages;
