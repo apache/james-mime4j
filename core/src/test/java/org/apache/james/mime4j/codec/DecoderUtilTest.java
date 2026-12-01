@@ -173,6 +173,19 @@ public class DecoderUtilTest {
     }
 
     @Test
+    public void eachRunOfWordsShouldBeDecodedWithItsOwnCharset() {
+        HashMap<Charset, Charset> overrides = new HashMap<Charset, Charset>();
+        overrides.put(Charset.forName("ISO-8859-1"), Charset.forName("WINDOWS-1252"));
+        String input = "=?utf-8?Q?=C3=A9?= =?UTF-8?Q?=C3=A9?= =?ISO-8859-1?Q?=92?= =?iso-8859-1?B?6Q==?="
+            + " =?unknown?Q?=E9?= =?unknown?Q?=E9?= =?=?Q?x?= =?utf-8?Q?=C3=A9?= x =?utf-8?Q?=E9?=";
+
+        Assert.assertEquals("éé’éééxé x \uFFFD",
+            DecoderUtil.decodeEncodedWords(input, DecodeMonitor.SILENT, StandardCharsets.ISO_8859_1, overrides));
+        Assert.assertEquals("éé’é=?unknown?Q?=E9?==?unknown?Q?=E9?==?=?Q?x?=é x \uFFFD",
+            DecoderUtil.decodeEncodedWords(input, DecodeMonitor.SILENT, null, overrides));
+    }
+
+    @Test
     public void testAllowsForOverriddingCharsets() {
         HashMap<Charset, Charset> overrides = new HashMap<Charset, Charset>();
         overrides.put(Charset.forName("ISO-8859-1"), Charset.forName("WINDOWS-1252"));

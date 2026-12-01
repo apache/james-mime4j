@@ -379,6 +379,8 @@ public class DecoderUtil {
         StringBuilder sb = new StringBuilder(body.length());
         int position = 0;
         String mimeCharset ="";
+        // the charset of mimeCharset, resolved once per run of words that share its name
+        Charset charset = null;
         String encoding ="";
 
         while (position < body.length()) {
@@ -387,7 +389,7 @@ public class DecoderUtil {
                 if (position == 0) {
                     return body;
                 }
-                appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                appendStringBuffer(out, sb, charset);
                 sb.append(body, position, body.length());
                 break;
             }
@@ -400,17 +402,17 @@ public class DecoderUtil {
                 // Invalid pattern. The three searches only move forward with startPattern, so a later
                 // "=?" cannot complete an encoded word either: copy the rest instead of searching again
                 // from each "=?", which is quadratic.
-                appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                appendStringBuffer(out, sb, charset);
                 sb.append(body, position, body.length());
                 break;
             } else if (encodingEnd == encodedTextEnd) {
-                appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                appendStringBuffer(out, sb, charset);
                 sb.append(body, position, Math.min(encodedTextEnd + 2, body.length()));
                 position = encodedTextEnd +2;
             } else {
                 String separator = body.substring(position, startPattern);
                 if ((!CharsetUtil.isWhitespace(separator) || position == 0) && !separator.isEmpty()) {
-                    appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                    appendStringBuffer(out, sb, charset);
                     sb.append(separator);
                 }
                 String mimeCurCharset = body.substring(startPattern + 2, charsetEnd);
@@ -418,13 +420,16 @@ public class DecoderUtil {
                 String encodedText = body.substring(encodingEnd + 1, encodedTextEnd);
 
                 if (!mimeCharset.isEmpty() && !mimeCurCharset.equals(mimeCharset)){
-                    appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                    appendStringBuffer(out, sb, charset);
                 }
 
                 if (!encoding.isEmpty() && !curEncoding.equals(encoding)){
-                    appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                    appendStringBuffer(out, sb, charset);
                 }
 
+                if (!mimeCurCharset.equals(mimeCharset) || charset == null) {
+                    charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
+                }
                 mimeCharset=mimeCurCharset;
                 encoding=curEncoding;
 
@@ -432,23 +437,22 @@ public class DecoderUtil {
                     position = encodedTextEnd + 2;
                     continue;
                 }
-                if (!tryDecodeEncodedWord(mimeCurCharset, curEncoding, encodedText, monitor, fallback,
-                        charsetOverrides, out)) {
+                if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, encodedText, monitor, out)) {
                     // the words decoded before it come first
-                    appendStringBuffer(fallback, charsetOverrides, out, sb, mimeCharset);
+                    appendStringBuffer(out, sb, charset);
                     sb.append(body, startPattern, encodedTextEnd + 2);
                 }
                 position = encodedTextEnd + 2;
             }
         }
-        appendStringBuffer(fallback, charsetOverrides, out, sb,mimeCharset);
+        appendStringBuffer(out, sb, charset);
 
         return sb.toString();
     }
 
-    private static void appendStringBuffer(Charset fallback, Map<Charset, Charset> charsetOverrides, ByteSink out, StringBuilder sb, String mimeCharset) {
+    // out only holds bytes of words whose charset is the given one: decodeEncodedWords drains it when the name changes
+    private static void appendStringBuffer(ByteSink out, StringBuilder sb, Charset charset) {
         if (0 < out.len) {
-            Charset charset = lookupCharset(mimeCharset, fallback, charsetOverrides);
             sb.append(out.drainToString(charset));
         }
     }
@@ -456,13 +460,11 @@ public class DecoderUtil {
     // Writes the decoded bytes into out; returns false on error, out left unchanged
     private static boolean tryDecodeEncodedWord(
             final String mimeCharset,
+            final Charset charset,
             final String encoding,
             final String encodedText,
             final DecodeMonitor monitor,
-            final Charset fallback,
-            final Map<Charset, Charset> charsetOverrides,
             final ByteSink out) {
-        Charset charset = lookupCharset(mimeCharset, fallback, charsetOverrides);
         if (charset == null) {
             monitor(monitor, mimeCharset, encoding, encodedText, "leaving word encoded",
                     "Mime charser '", mimeCharset, "' doesn't have a corresponding Java charset");
