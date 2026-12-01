@@ -230,7 +230,7 @@ public class Base64OutputStreamTest {
         Random random = new Random(42);
         int[] lineLengths = {76, 0, -1, 3, 4, 5, 64, 77, 1000, 5000};
         byte[][] separators = {{'\r', '\n'}, {'\n'}, {}, {'\r', '\n', ' ', '\t'}};
-        int[] sizes = {0, 1, 2, 3, 56, 57, 58, 3647, 3648, 3649, 3072, 4000, 10000, 70001};
+        int[] sizes = {0, 1, 2, 3, 47, 48, 49, 56, 57, 58, 114, 115, 400, 2958, 3647, 3648, 3649, 3072, 4000, 4096, 6036, 10000, 70001};
         for (int lineLength : lineLengths) {
             for (byte[] separator : separators) {
                 for (int size : sizes) {

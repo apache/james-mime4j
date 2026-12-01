@@ -53,6 +53,9 @@ public class Base64OutputStream extends OutputStream {
     // Input bytes encoded per call of the JDK encoder: a whole number of lines, about 3 KB.
     private static final int BLOCK_INPUT_TARGET = 3072;
 
+    // Input bytes of the unit of the tail encoder when lines are not split: 64 chars
+    private static final int UNSPLIT_UNIT_INPUT = 48;
+
     // Room for the output of the per-group path before it is written out, besides one line separator.
     private static final int OUT_BUFFER_SIZE = 1024;
 
@@ -68,6 +71,9 @@ public class Base64OutputStream extends OutputStream {
         final byte[] out;
         byte[] block;
         byte[] encodedBlock;
+        // For the tail of a write: 2^j units of input, at index j, and their encoding
+        final byte[][] part = new byte[32][];
+        final byte[][] encodedPart = new byte[32][];
         boolean inUse;
 
         Buffers(int outSize) {
@@ -87,6 +93,8 @@ public class Base64OutputStream extends OutputStream {
     private final Base64.Encoder blockEncoder;
 
     private final int encodedBlockLength;
+    // Input bytes of the unit of the tail encoder: one line, or UNSPLIT_UNIT_INPUT without line breaks
+    private final int unitInput;
 
     private final byte[] carry = new byte[3];
     private int leftover = 0;
@@ -162,10 +170,12 @@ public class Base64OutputStream extends OutputStream {
             this.blockEncoder = mimeEncoder;
             int lines = blockInput / lineInput;
             this.encodedBlockLength = lines * lineMax + (lines - 1) * this.lineSeparator.length;
+            this.unitInput = lineInput;
         } else {
             this.blockInput = BLOCK_INPUT_TARGET;
             this.blockEncoder = Base64.getEncoder();
             this.encodedBlockLength = blockInput / 3 * 4;
+            this.unitInput = UNSPLIT_UNIT_INPUT;
         }
     }
 
@@ -252,11 +262,19 @@ public class Base64OutputStream extends OutputStream {
             leftover = 0;
         }
         while (len >= 3) {
-            if (len >= blockInput && atLineStart()) {
+            if (len >= unitInput && atLineStart()) {
                 flushOutBuffer();
-                encodeBlock(b, off);
-                off += blockInput;
-                len -= blockInput;
+                if (len >= blockInput) {
+                    encodeBlock(b, off);
+                    off += blockInput;
+                    len -= blockInput;
+                } else {
+                    // the whole lines of the tail, by the JDK encoder too
+                    int units = len / unitInput;
+                    encodeUnits(b, off, units);
+                    off += units * unitInput;
+                    len -= units * unitInput;
+                }
             } else {
                 encodeGroup(b, off);
                 off += 3;
@@ -365,6 +383,47 @@ public class Base64OutputStream extends OutputStream {
         System.arraycopy(b, off, block, 0, blockInput);
         int n = blockEncoder.encode(block, encodedBlock);
         out.write(encodedBlock, 0, n);
+        wroteAny = true;
+        if (lineMax > 0) {
+            linePos = lineMax;
+        }
+    }
+
+    /**
+     * Encodes <code>units</code> lines (or units of {@link #UNSPLIT_UNIT_INPUT} bytes), fewer than a block,
+     * from a line start with the JDK encoder: as parts of 2^j units, whose arrays have the exact length it
+     * encodes, so a thread keeps one pair per power of two.
+     */
+    private void encodeUnits(byte[] b, int off, int units) throws IOException {
+        if (lineMax > 0 && linePos == lineMax) {
+            out.write(lineSeparator);
+        }
+        boolean first = true;
+        for (int j = 31 - Integer.numberOfLeadingZeros(units); j >= 0; j--) {
+            if ((units >>> j & 1) == 0) {
+                continue;
+            }
+            int partInput = unitInput << j;
+            int encodedLength = lineMax > 0
+                ? (1 << j) * lineMax + ((1 << j) - 1) * lineSeparator.length
+                : partInput / 3 * 4;
+            byte[] part = buffers.part[j];
+            byte[] encodedPart = buffers.encodedPart[j];
+            if (part == null || part.length != partInput || encodedPart.length != encodedLength) {
+                part = new byte[partInput];
+                encodedPart = new byte[encodedLength];
+                buffers.part[j] = part;
+                buffers.encodedPart[j] = encodedPart;
+            }
+            if (!first && lineMax > 0) {
+                out.write(lineSeparator);
+            }
+            System.arraycopy(b, off, part, 0, partInput);
+            int n = blockEncoder.encode(part, encodedPart);
+            out.write(encodedPart, 0, n);
+            off += partInput;
+            first = false;
+        }
         wroteAny = true;
         if (lineMax > 0) {
             linePos = lineMax;
