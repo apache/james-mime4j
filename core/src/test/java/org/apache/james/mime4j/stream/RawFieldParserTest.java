@@ -592,4 +592,48 @@ public class RawFieldParserTest {
         // other parameters keep the backslash before an ordinary character, as before
         org.junit.Assert.assertEquals("a\\bc", body.getParams().get(1).getValue());
     }
+    // The masks of a delimiter set are cached: a set changed by its caller must not be stale
+    @Test
+    public void copyContentShouldSeeADelimiterSetChangedBetweenCalls() throws Exception {
+        java.util.BitSet delimiters = RawFieldParser.INIT_BITSET(':');
+        ByteSequence raw = ContentUtil.encode("ab;cd:ef");
+
+        StringBuilder dst = new StringBuilder();
+        parser.copyContent(raw, new ParserCursor(0, raw.length()), delimiters, dst);
+        Assert.assertEquals("ab;cd", dst.toString());
+
+        delimiters.set(';');
+        dst = new StringBuilder();
+        parser.copyContent(raw, new ParserCursor(0, raw.length()), delimiters, dst);
+        Assert.assertEquals("ab", dst.toString());
+
+        delimiters.clear();
+        dst = new StringBuilder();
+        parser.copyContent(raw, new ParserCursor(0, raw.length()), delimiters, dst);
+        Assert.assertEquals("ab;cd:ef", dst.toString());
+    }
+
+    @Test
+    public void copyContentShouldHandleMoreDelimiterSetsThanTheCacheHolds() throws Exception {
+        ByteSequence raw = ContentUtil.encode("abcdefghijklmnop");
+        for (int round = 0; round < 3; round++) {
+            for (char c = 'b'; c <= 'p'; c++) {
+                StringBuilder dst = new StringBuilder();
+                parser.copyContent(raw, new ParserCursor(0, raw.length()), RawFieldParser.INIT_BITSET(c), dst);
+                Assert.assertEquals("abcdefghijklmnop".substring(0, c - 'a'), dst.toString());
+            }
+        }
+    }
+
+    @Test
+    public void copyContentShouldCopyALongRunAtOnce() throws Exception {
+        String word = "abcdefghijklmnopqrstuvwxyz0123456789.-_";
+        ByteSequence raw = ContentUtil.encode(word + ":rest");
+        StringBuilder dst = new StringBuilder("x");
+        ParserCursor cursor = new ParserCursor(0, raw.length());
+        parser.copyContent(raw, cursor, RawFieldParser.INIT_BITSET(':'), dst);
+        Assert.assertEquals("x" + word, dst.toString());
+        Assert.assertEquals(word.length(), cursor.getPos());
+    }
+
 }
