@@ -22,9 +22,15 @@ package org.apache.james.mime4j.codec;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Random;
 
 public class DecoderUtilTest {
 
@@ -233,5 +239,66 @@ public class DecoderUtilTest {
         Assert.assertEquals(
             DecoderUtil.decodeEncodedWords(input, DecodeMonitor.SILENT, null),
             DecoderUtil.decodeEncodedWords(input, (DecodeMonitor) null, null));
+    }
+
+    // The fast path of well-formed words must decode the bytes the stream decoders decode
+    @Test
+    public void decodeByteAryQShouldMatchTheStreamDecoder() throws IOException {
+        Random random = new Random(42);
+        String alphabet = "=_?aZ09fFgG \t\r\n!~\u007f\u00e9";
+        for (int round = 0; round < 20000; round++) {
+            String text = randomText(random, alphabet + "=4e=C3=a9");
+            byte[] expected = drain(new QuotedPrintableInputStream(
+                new ByteArrayInputStream(text.replace("_", "=20").getBytes(StandardCharsets.US_ASCII)), DecodeMonitor.SILENT));
+            Assert.assertArrayEquals(text, expected, DecoderUtil.decodeByteAryQ(text, DecodeMonitor.SILENT));
+        }
+    }
+
+    @Test
+    public void decodeByteAryBShouldMatchTheStreamDecoder() throws IOException {
+        Random random = new Random(42);
+        String alphabet = "ABCXYZabxyz0189+/==== \r\n-_.\u00e9";
+        for (int round = 0; round < 20000; round++) {
+            String text = randomText(random, alphabet);
+            byte[] expected = drain(new Base64InputStream(
+                new ByteArrayInputStream(text.getBytes(StandardCharsets.US_ASCII)), DecodeMonitor.SILENT));
+            Assert.assertArrayEquals(text, expected, DecoderUtil.decodeByteAryB(text, DecodeMonitor.SILENT));
+        }
+    }
+
+    @Test
+    public void decodeEncodedWordsShouldDecodeWellFormedPaddedBase64() {
+        Assert.assertEquals("a", DecoderUtil.decodeEncodedWords("=?us-ascii?B?YQ==?=", DecodeMonitor.STRICT));
+        Assert.assertEquals("ab", DecoderUtil.decodeEncodedWords("=?us-ascii?B?YWI=?=", DecodeMonitor.STRICT));
+        Assert.assertEquals("abc", DecoderUtil.decodeEncodedWords("=?us-ascii?B?YWJj?=", DecodeMonitor.STRICT));
+    }
+
+    @Test
+    public void decodeEncodedWordsShouldStillWarnOnMalformedQ() {
+        Assert.assertThrows(IllegalArgumentException.class,
+            () -> DecoderUtil.decodeEncodedWords("=?us-ascii?Q?a\rb?=", DecodeMonitor.STRICT));
+        Assert.assertThrows(IllegalArgumentException.class,
+            () -> DecoderUtil.decodeEncodedWords("=?us-ascii?B?YWJ?=", DecodeMonitor.STRICT));
+    }
+
+    private static String randomText(Random random, String alphabet) {
+        int length = random.nextInt(13);
+        StringBuilder sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            sb.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] drain(InputStream is) throws IOException {
+        try (InputStream in = is) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[64];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 }
