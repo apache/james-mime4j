@@ -20,8 +20,10 @@
 package org.apache.james.mime4j.codec;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Random;
 
 import org.apache.commons.io.IOUtils;
@@ -268,5 +270,98 @@ public class Base64InputStreamTest {
 
         Assert.assertEquals(3, in.read(buffer, 0, 3));
         Assert.assertEquals(-1, in.read(buffer, 0, 3));
+    }
+
+    private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /**
+     * The decoding of the per-char loop: chars out of the alphabet skipped, a pad ends the
+     * stream, a partial group at the end dropped. Returns null where strict mode throws.
+     */
+    private static byte[] referenceDecode(byte[] in, boolean strict) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int data = 0;
+        int sextets = 0;
+        for (byte b : in) {
+            int c = b & 0xff;
+            if (c == '=') {
+                if (sextets == 2) {
+                    out.write(data >>> 4);
+                } else if (sextets == 3) {
+                    out.write(data >>> 10);
+                    out.write(data >>> 2);
+                } else if (strict) {
+                    return null;
+                }
+                return out.toByteArray();
+            }
+            int v = ALPHABET.indexOf(c);
+            if (v < 0) {
+                if (strict && c != '\r' && c != '\n' && c != ' ') {
+                    return null;
+                }
+                continue;
+            }
+            data = data << 6 | v;
+            if (++sextets == 4) {
+                out.write(data >>> 16);
+                out.write(data >>> 8);
+                out.write(data);
+                sextets = 0;
+                data = 0;
+            }
+        }
+        if (strict && sextets != 0) {
+            return null;
+        }
+        return out.toByteArray();
+    }
+
+    private static InputStream chunked(final byte[] data, final int chunk) {
+        return new FilterInputStream(InputStreams.create(data)) {
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                return super.read(b, off, Math.min(len, chunk));
+            }
+        };
+    }
+
+    @Test
+    public void decodingShouldMatchThePerCharDecoderWhateverTheReadSizes() throws Exception {
+        Random random = new Random(42);
+        byte[] noise = {'\r', '\n', ' ', '=', '\t', '*', (byte) 0xC3, 0};
+        for (int round = 0; round < 20000; round++) {
+            int length = random.nextInt(round % 10 == 0 ? 400 : 40);
+            byte[] encoded = new byte[length];
+            int noiseRate = 1 + random.nextInt(30);
+            for (int i = 0; i < length; i++) {
+                encoded[i] = random.nextInt(noiseRate) == 0
+                    ? noise[random.nextInt(noise.length)]
+                    : (byte) ALPHABET.charAt(random.nextInt(64));
+            }
+            int chunk = 1 + random.nextInt(length + 1);
+            int readSize = 1 + random.nextInt(length + 4);
+            for (boolean strict : new boolean[] {false, true}) {
+                byte[] expected = referenceDecode(encoded, strict);
+                Base64InputStream decoder = new Base64InputStream(chunked(encoded, chunk),
+                    strict ? DecodeMonitor.STRICT : DecodeMonitor.SILENT);
+                ByteArrayOutputStream actual = new ByteArrayOutputStream();
+                byte[] buffer = new byte[readSize];
+                String input = new String(encoded, StandardCharsets.ISO_8859_1);
+                try {
+                    int n;
+                    while ((n = decoder.read(buffer, 0, readSize)) != -1) {
+                        Assert.assertTrue("read returned 0 for " + input, n > 0);
+                        actual.write(buffer, 0, n);
+                    }
+                    Assert.assertNotNull("strict decoding should fail for " + input, expected);
+                    Assert.assertArrayEquals("decoding of " + input + " (chunk " + chunk + ", read " + readSize + ")",
+                        expected, actual.toByteArray());
+                } catch (IOException e) {
+                    Assert.assertNull("unexpected failure for " + input + ": " + e, expected);
+                }
+                decoder.close();
+            }
+        }
     }
 }
