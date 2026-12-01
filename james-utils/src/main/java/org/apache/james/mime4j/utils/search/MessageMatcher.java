@@ -105,6 +105,14 @@ public class MessageMatcher {
     }
 
     private static final int CHUNK_SIZE = 4096;
+    // Character.toUpperCase of each Latin-1 char
+    private static final char[] UPPER_LATIN1 = new char[256];
+
+    static {
+        for (char c = 0; c < 256; c++) {
+            UPPER_LATIN1[c] = Character.toUpperCase(c);
+        }
+    }
 
     private final Logger logger;
     private final List<CharSequence> searchContents;
@@ -261,20 +269,51 @@ public class MessageMatcher {
      *
      * @return true once every matcher found its text
      */
-    private boolean searchIn(final Reader reader, final List<NeedleMatcher> matchers) throws IOException {
+    private boolean searchIn(final Reader reader, final List<NeedleMatcher> matcherList) throws IOException {
+        final NeedleMatcher[] matchers = matcherList.toArray(new NeedleMatcher[0]);
         for (NeedleMatcher matcher : matchers) {
             matcher.reset();
         }
         // Read in blocks: Reader#read() decodes one char per call. The matcher state carries across blocks.
         final char[] chunk = new char[CHUNK_SIZE];
-        final int matcherCount = matchers.size();
+        // the last char above Latin-1 upper-cased, and its upper case: a binary body read as text
+        // repeats a few such chars (U+FFFD), which Character.toUpperCase looks up in the Unicode tables
+        char lastIn = 0xFFFF;
+        char lastOut = Character.toUpperCase(lastIn);
         int read;
         while ((read = reader.read(chunk, 0, chunk.length)) != -1) {
+            if (isCaseInsensitive) {
+                for (int i = 0; i < read; i++) {
+                    final char c = chunk[i];
+                    if (c < 256) {
+                        chunk[i] = UPPER_LATIN1[c];
+                    } else {
+                        if (c != lastIn) {
+                            lastIn = c;
+                            lastOut = Character.toUpperCase(c);
+                        }
+                        chunk[i] = lastOut;
+                    }
+                }
+            }
+            if (matchers.length == 1) {
+                final NeedleMatcher matcher = matchers[0];
+                if (read > 0 && matcher.found) {
+                    // found in a previous reader, or an empty text
+                    return true;
+                }
+                for (int i = 0; i < read; i++) {
+                    matcher.accept(chunk[i]);
+                    if (matcher.found) {
+                        return true;
+                    }
+                }
+                continue;
+            }
             for (int i = 0; i < read; i++) {
-                final char next = computeNextChar(isCaseInsensitive, chunk[i]);
+                final char next = chunk[i];
                 boolean allFound = true;
-                for (int m = 0; m < matcherCount; m++) {
-                    final NeedleMatcher matcher = matchers.get(m);
+                for (NeedleMatcher matcher : matchers) {
                     if (!matcher.found) {
                         matcher.accept(next);
                         allFound &= matcher.found;
@@ -295,14 +334,6 @@ public class MessageMatcher {
             }
         }
         return true;
-    }
-
-    private char computeNextChar(boolean isCaseInsensitive, char read) {
-        if (isCaseInsensitive) {
-            return Character.toUpperCase(read);
-        } else {
-            return read;
-        }
     }
 
     /**
