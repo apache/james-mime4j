@@ -194,4 +194,68 @@ public class TextInputStreamTest {
         Assert.assertArrayEquals(expected, out.toByteArray());
     }
 
+    // The encoder reads the text through a window of 256 chars: what crosses it must not change
+    @Test
+    public void shouldEncodeAsStringGetBytesAcrossWindows() throws Exception {
+        java.util.Random random = new java.util.Random(42);
+        String alphabet = "aZ0 \u00e9\u20ac\ud83d\ude00\ud83d\ude00\ud800\udc00\u3053";
+        Charset[] charsets = {Charsets.UTF_8, Charsets.ISO_8859_1, Charsets.US_ASCII, Charset.forName("UTF-16"),
+            Charset.forName("ISO-2022-JP")};
+        int[] lengths = {0, 1, 255, 256, 257, 511, 1023, 1024, 1025, 3000};
+        for (Charset charset : charsets) {
+            for (int length : lengths) {
+                StringBuilder sb = new StringBuilder(length);
+                for (int i = 0; i < length; i++) {
+                    sb.append(alphabet.charAt(random.nextInt(alphabet.length())));
+                }
+                String text = sb.toString();
+                byte[] expected = text.getBytes(charset);
+                Assert.assertArrayEquals(charset + " " + length, expected,
+                    drain(new TextInputStream(text, charset, 1024)));
+                Assert.assertArrayEquals(charset + " " + length + " small buffer", expected,
+                    drain(new TextInputStream(text, charset, 7)));
+                Assert.assertArrayEquals(charset + " " + length + " StringBuilder", expected,
+                    drain(new TextInputStream(new StringBuilder(text), charset, 1024)));
+            }
+        }
+    }
+
+    @Test
+    public void shouldEncodeASurrogatePairSplitByTheWindow() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 255; i++) {
+            sb.append('a');
+        }
+        String text = sb.append("\ud83d\ude00b").toString();
+        Assert.assertArrayEquals(text.getBytes(Charsets.UTF_8), drain(new TextInputStream(text, Charsets.UTF_8, 1024)));
+    }
+
+    @Test
+    public void skipAndMarkShouldWorkAcrossWindows() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 3000; i++) {
+            sb.append((char) ('a' + i % 26));
+        }
+        String text = sb.toString();
+        InputStream in = new TextInputStream(text, Charsets.US_ASCII, 16);
+        Assert.assertEquals(3000, in.available());
+        Assert.assertEquals(2000, in.skip(2000));
+        Assert.assertEquals(1000, in.available());
+        in.mark(0);
+        Assert.assertEquals(text.substring(2000), new String(drain(in), Charsets.US_ASCII));
+        in.reset();
+        Assert.assertEquals(text.substring(2000), new String(drain(in), Charsets.US_ASCII));
+        Assert.assertEquals(0, in.skip(10));
+    }
+
+    private static byte[] drain(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[100];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
 }
