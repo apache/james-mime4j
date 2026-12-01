@@ -49,6 +49,11 @@ public class RawFieldParser {
     private static final ThreadLocal<ByteArrayBuffer> DECODE_BUFFER =
             ThreadLocal.withInitial(() -> new ByteArrayBuffer(256));
 
+    /**
+     * A mutable set of these chars. A set that does not change is better built with
+     * {@link Delimiters#of(int...)}: the parser reads the delimiters of a plain BitSet again
+     * on every call.
+     */
     public static BitSet INIT_BITSET(int ... b) {
         BitSet bitset = new BitSet(b.length);
         for (int aB : b) {
@@ -57,9 +62,146 @@ public class RawFieldParser {
         return bitset;
     }
 
-    static final BitSet COLON                   = INIT_BITSET(':');
-    static final BitSet EQUAL_OR_SEMICOLON      = INIT_BITSET('=', ';');
-    static final BitSet SEMICOLON               = INIT_BITSET(';');
+    static final BitSet COLON                   = Delimiters.of(':');
+    static final BitSet EQUAL_OR_SEMICOLON      = Delimiters.of('=', ';');
+    static final BitSet SEMICOLON               = Delimiters.of(';');
+
+    /**
+     * A delimiter set that cannot change, with its ASCII delimiters precomputed as bit masks.
+     * The parser reads a word up to these delimiters with two mask tests per byte, where a
+     * plain {@link BitSet}, which its owner may change between two calls, has its masks
+     * computed again on every call. Every method that would change the set throws
+     * {@link UnsupportedOperationException}. {@link #clone()} gives a plain, mutable
+     * {@link BitSet} copy, not a Delimiters.
+     */
+    public static final class Delimiters extends BitSet {
+        private static final long serialVersionUID = 1L;
+
+        private final long low;
+        private final long high;
+        private final boolean nonAscii;
+
+        private Delimiters(final BitSet delimiters) {
+            super();
+            super.or(delimiters);
+            long low = 0L;
+            long high = 0L;
+            for (int d = super.nextSetBit(0); d >= 0 && d < 128; d = super.nextSetBit(d + 1)) {
+                if (d < 64) {
+                    low |= 1L << d;
+                } else {
+                    high |= 1L << (d - 64);
+                }
+            }
+            this.low = low;
+            this.high = high;
+            this.nonAscii = super.nextSetBit(128) >= 0;
+        }
+
+        /** The delimiters holding these chars. */
+        public static Delimiters of(final int... chars) {
+            BitSet bitset = new BitSet();
+            for (int c : chars) {
+                bitset.set(c);
+            }
+            return new Delimiters(bitset);
+        }
+
+        /** The delimiters of this set as it is now: later changes to it are not seen. */
+        public static Delimiters of(final BitSet delimiters) {
+            if (delimiters instanceof Delimiters) {
+                return (Delimiters) delimiters;
+            }
+            return new Delimiters(delimiters);
+        }
+
+        @Override
+        public boolean get(final int bitIndex) {
+            if (bitIndex >= 0 && bitIndex < 64) {
+                return (low >>> bitIndex & 1L) != 0;
+            }
+            if (bitIndex >= 64 && bitIndex < 128) {
+                return (high >>> (bitIndex - 64) & 1L) != 0;
+            }
+            return super.get(bitIndex);
+        }
+
+        @Override
+        public Object clone() {
+            BitSet copy = new BitSet();
+            copy.or(this);
+            return copy;
+        }
+
+        private static UnsupportedOperationException immutable() {
+            return new UnsupportedOperationException("Delimiters cannot be changed");
+        }
+
+        @Override
+        public void set(int bitIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void set(int bitIndex, boolean value) {
+            throw immutable();
+        }
+
+        @Override
+        public void set(int fromIndex, int toIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void set(int fromIndex, int toIndex, boolean value) {
+            throw immutable();
+        }
+
+        @Override
+        public void clear(int bitIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void clear(int fromIndex, int toIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void clear() {
+            throw immutable();
+        }
+
+        @Override
+        public void flip(int bitIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void flip(int fromIndex, int toIndex) {
+            throw immutable();
+        }
+
+        @Override
+        public void and(BitSet set) {
+            throw immutable();
+        }
+
+        @Override
+        public void or(BitSet set) {
+            throw immutable();
+        }
+
+        @Override
+        public void xor(BitSet set) {
+            throw immutable();
+        }
+
+        @Override
+        public void andNot(BitSet set) {
+            throw immutable();
+        }
+    }
 
     public static final RawFieldParser DEFAULT = new RawFieldParser();
 
@@ -404,90 +546,8 @@ public class RawFieldParser {
     private static final long WSP_OR_COMMENT = 1L << ' ' | 1L << '\t' | 1L << '(';
     private static final long QUOTE = 1L << '\"';
 
-    /**
-     * The delimiters of a BitSet as bit masks: ASCII below 64, ASCII from 64, and whether a
-     * delimiter is not ASCII. Immutable: shared between threads through {@link #stopMasks}.
-     */
-    private static final class StopMasks {
-        private static final StopMasks NONE = new StopMasks(null, null, 0L, 0L, false);
-
-        // the BitSet the masks were computed for, compared by identity
-        private final BitSet source;
-        // its content then, should a caller have changed it since
-        private final BitSet snapshot;
-        private final long low;
-        private final long high;
-        private final boolean nonAscii;
-
-        private StopMasks(BitSet source, BitSet snapshot, long low, long high, boolean nonAscii) {
-            this.source = source;
-            this.snapshot = snapshot;
-            this.low = low;
-            this.high = high;
-            this.nonAscii = nonAscii;
-        }
-
-        static StopMasks of(BitSet delimiters) {
-            long low = 0L;
-            long high = 0L;
-            boolean nonAscii = false;
-            for (int d = delimiters.nextSetBit(0); d >= 0; d = delimiters.nextSetBit(d + 1)) {
-                if (d < 64) {
-                    low |= 1L << d;
-                } else if (d < 128) {
-                    high |= 1L << (d - 64);
-                } else {
-                    nonAscii = true;
-                    break;
-                }
-            }
-            // not clone(): it trims the words of a non-sticky source, a write to a set shared
-            // between threads. or() only reads it.
-            BitSet snapshot = new BitSet();
-            snapshot.or(delimiters);
-            return new StopMasks(delimiters, snapshot, low, high, nonAscii);
-        }
-
-        boolean matches(BitSet delimiters) {
-            // BitSet#equals compares a word or two for ASCII sets: cheaper than rebuilding the masks
-            return source == delimiters && snapshot.equals(delimiters);
-        }
-    }
-
-    private static final int STOP_MASKS_CACHE_SIZE = 16;
     // the shortest ASCII run appended through a String rather than char by char
     private static final int BULK_APPEND_MIN = 16;
-    // The masks of the last delimiter sets: a parser runs one copyRun per word with the same few
-    // sets, mostly static final ones (LenientAddressParser has 10), plus the union built once by
-    // each parseMailboxes / parseAddress entry: room for the static sets and a few of those.
-    // Racy on purpose: entries are immutable, a lost update only computes the masks again. The
-    // delimiter sets are only read.
-    private final StopMasks[] stopMasks = new StopMasks[STOP_MASKS_CACHE_SIZE];
-    private int nextStopMasks = 0;
-    // the entry found by the last lookup, checked first
-    private StopMasks lastStopMasks = StopMasks.NONE;
-
-    private StopMasks stopMasks(final BitSet delimiters) {
-        if (delimiters == null) {
-            return StopMasks.NONE;
-        }
-        // the words of a value mostly run to the same delimiters as the word before
-        final StopMasks last = this.lastStopMasks;
-        if (last.matches(delimiters)) {
-            return last;
-        }
-        final StopMasks[] cache = this.stopMasks;
-        for (StopMasks masks : cache) {
-            if (masks != null && masks.matches(delimiters)) {
-                this.lastStopMasks = masks;
-                return masks;
-            }
-        }
-        StopMasks masks = StopMasks.of(delimiters);
-        cache[nextStopMasks++ & (STOP_MASKS_CACHE_SIZE - 1)] = masks;
-        this.lastStopMasks = masks;
-        return masks;
-    }
 
     /**
      * Copies the run of bytes from the cursor to the first whitespace, '(', '"' when
@@ -498,10 +558,27 @@ public class RawFieldParser {
      */
     private void copyRun(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final StringBuilder dst, final boolean stopAtQuote) {
-        final StopMasks masks = stopMasks(delimiters);
-        final long stopLow = masks.low | WSP_OR_COMMENT | (stopAtQuote ? QUOTE : 0L);
-        final long stopHigh = masks.high;
-        final boolean nonAsciiDelimiters = masks.nonAscii;
+        long low = 0L;
+        long high = 0L;
+        boolean nonAsciiDelimiters = false;
+        if (delimiters instanceof Delimiters) {
+            Delimiters masks = (Delimiters) delimiters;
+            low = masks.low;
+            high = masks.high;
+            nonAsciiDelimiters = masks.nonAscii;
+        } else if (delimiters != null) {
+            // a set its caller may change between two calls: read it again
+            for (int d = delimiters.nextSetBit(0); d >= 0 && d < 128; d = delimiters.nextSetBit(d + 1)) {
+                if (d < 64) {
+                    low |= 1L << d;
+                } else {
+                    high |= 1L << (d - 64);
+                }
+            }
+            nonAsciiDelimiters = delimiters.nextSetBit(128) >= 0;
+        }
+        final long stopLow = low | WSP_OR_COMMENT | (stopAtQuote ? QUOTE : 0L);
+        final long stopHigh = high;
         final int indexFrom = cursor.getPos();
         final int indexTo = cursor.getUpperBound();
         boolean nonAscii = false;

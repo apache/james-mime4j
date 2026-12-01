@@ -37,7 +37,7 @@ import org.apache.james.mime4j.util.ContentUtil;
 public class MimeVersionFieldLenientImpl extends AbstractField implements MimeVersionField {
 
     private final static int FULL_STOP  = '.';
-    private final static BitSet DELIM = RawFieldParser.INIT_BITSET(FULL_STOP);
+    private final static BitSet DELIM = RawFieldParser.Delimiters.of(FULL_STOP);
 
     public static final int DEFAULT_MINOR_VERSION = 0;
     public static final int DEFAULT_MAJOR_VERSION = 1;
