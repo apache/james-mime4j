@@ -51,7 +51,10 @@ class TextInputStream extends InputStream {
     // grown when it cannot hold the bytes of a single char, or the end of a stateful encoding
     private ByteBuffer bbuf;
 
-    private int mark = -1;
+    // bytes read or skipped since the start of the text
+    private long bytePos;
+    // bytePos at mark(), -1 when none
+    private long mark = -1;
     // encode(..., true) consumed all the input
     private boolean encoded;
     // flush wrote the final bytes of a stateful encoding, such as the ESC ( B of ISO-2022-JP
@@ -170,6 +173,7 @@ class TextInputStream extends InputStream {
             if (this.bbuf.hasRemaining()) {
                 int chunk = Math.min(this.bbuf.remaining(), len);
                 this.bbuf.get(b, off, chunk);
+                this.bytePos += chunk;
                 off += chunk;
                 len -= chunk;
                 bytesRead += chunk;
@@ -195,6 +199,7 @@ class TextInputStream extends InputStream {
     public int read() throws IOException {
         for (;;) {
             if (this.bbuf.hasRemaining()) {
+                this.bytePos++;
                 return this.bbuf.get() & 0xFF;
             } else {
                 fillBuffer();
@@ -212,33 +217,64 @@ class TextInputStream extends InputStream {
 
     @Override
     public long skip(long n) throws IOException {
-        if (n <= 0) {
-            return 0;
+        return discard(n);
+    }
+
+    // Skips up to n bytes: the encoded bytes not read yet, then the bytes of the chars after them
+    private long discard(long n) throws IOException {
+        long skipped = 0;
+        while (skipped < n) {
+            if (this.bbuf.hasRemaining()) {
+                int chunk = (int) Math.min(this.bbuf.remaining(), n - skipped);
+                this.bbuf.position(this.bbuf.position() + chunk);
+                this.bytePos += chunk;
+                skipped += chunk;
+            } else {
+                fillBuffer();
+                if (atEnd()) {
+                    break;
+                }
+            }
         }
-        int pos = position();
-        int skipped = (int) Math.min(n, this.length - pos);
-        moveTo(pos + skipped);
         return skipped;
     }
 
+    /**
+     * The encoded bytes not read yet, plus one per char not encoded yet: a char encodes to one
+     * byte at least, so this does not exceed what can be read.
+     */
     @Override
     public int available() throws IOException {
-        return this.length - position();
+        long available = (long) this.bbuf.remaining() + (this.length - position());
+        return (int) Math.min(Integer.MAX_VALUE, available);
     }
 
+    /**
+     * Marks the byte about to be read. The bytes are not kept: {@link #reset()} encodes the
+     * text again, so readlimit does not apply.
+     */
     @Override
     public void mark(int readlimit) {
-        this.mark = position();
+        this.mark = this.bytePos;
     }
 
+    /**
+     * Encodes the text again from its start and skips the bytes before the mark: the encoding
+     * restarts where a stateful charset is in its initial state, and gives the same bytes.
+     */
     @Override
     public void reset() throws IOException {
         if (this.mark != -1) {
-            moveTo(this.mark);
+            long target = this.mark;
             this.mark = -1;
+            moveTo(0);
             this.encoder.reset();
             this.encoded = false;
             this.flushed = false;
+            this.bbuf.clear();
+            this.bbuf.flip();
+            this.bytePos = 0;
+            discard(target);
         }
     }
 

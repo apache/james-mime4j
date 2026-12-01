@@ -267,6 +267,84 @@ public class TextInputStreamTest {
         Assert.assertArrayEquals(kanji.getBytes(iso2022jp), drain(new TextInputStream(kanji, iso2022jp, 1)));
     }
 
+    // skip counted chars not encoded yet: the encoded bytes were still read, the chars after
+    // them dropped, and a multi-byte char counted as one
+    @Test
+    public void skipShouldSkipBytes() throws Exception {
+        InputStream in = new TextInputStream("\u20acabc", Charsets.UTF_8, 1024);
+        Assert.assertEquals(1, in.skip(1));
+        Assert.assertEquals(0x82, in.read());
+        Assert.assertEquals(2, in.skip(2));
+        Assert.assertEquals('b', in.read());
+        Assert.assertEquals(1, in.skip(10));
+        Assert.assertEquals(-1, in.read());
+        Assert.assertEquals(0, in.skip(10));
+    }
+
+    @Test
+    public void skipShouldNotLoseTheBytesAlreadyEncoded() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 3000; i++) {
+            sb.append((char) ('a' + i % 26));
+        }
+        String text = sb.toString();
+        InputStream in = new TextInputStream(text, Charsets.US_ASCII, 1024);
+        Assert.assertEquals(text.charAt(0), in.read());
+        Assert.assertEquals(10, in.skip(10));
+        Assert.assertEquals(text.substring(11), new String(drain(in), Charsets.US_ASCII));
+    }
+
+    @Test
+    public void availableShouldNotExceedTheBytesLeft() throws Exception {
+        String text = "\u20acabc";
+        InputStream in = new TextInputStream(text, Charsets.UTF_8, 1024);
+        int left = text.getBytes(Charsets.UTF_8).length;
+        while (true) {
+            int available = in.available();
+            Assert.assertTrue(available + " > " + left, available <= left);
+            if (in.read() == -1) {
+                break;
+            }
+            left--;
+        }
+        Assert.assertEquals(0, in.available());
+    }
+
+    // mark() recorded the position of the encoder, ahead of the reader by the bytes encoded but
+    // not read: reset() replayed them before the text again
+    @Test
+    public void resetShouldReturnToTheMarkedByte() throws Exception {
+        InputStream in = new TextInputStream("abcdef", Charsets.US_ASCII, 1024);
+        in.mark(0);
+        byte[] buf = new byte[3];
+        Assert.assertEquals(3, in.read(buf));
+        in.reset();
+        Assert.assertEquals("abcdef", new String(drain(in), Charsets.US_ASCII));
+
+        in = new TextInputStream("abcdef", Charsets.US_ASCII, 1024);
+        Assert.assertEquals('a', in.read());
+        in.mark(0);
+        Assert.assertEquals('b', in.read());
+        in.reset();
+        Assert.assertEquals("bcdef", new String(drain(in), Charsets.US_ASCII));
+    }
+
+    @Test
+    public void resetShouldReturnToTheMarkedByteOfAStatefulCharset() throws Exception {
+        Charset iso2022jp = Charset.forName("ISO-2022-JP");
+        String text = "a\u3053\u3093b\u3053";
+        byte[] expected = text.getBytes(iso2022jp);
+        for (int markAt = 0; markAt <= expected.length; markAt++) {
+            InputStream in = new TextInputStream(text, iso2022jp, 4);
+            Assert.assertEquals(markAt, in.skip(markAt));
+            in.mark(0);
+            drain(in);
+            in.reset();
+            Assert.assertArrayEquals("mark at " + markAt,
+                java.util.Arrays.copyOfRange(expected, markAt, expected.length), drain(in));
+        }
+    }
+
     private static byte[] drain(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[100];
