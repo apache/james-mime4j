@@ -437,6 +437,23 @@ public class MimeBoundaryInputStreamTest {
     }
 
     @Test
+    public void lineBreakRightAfterAFailedMatchShouldStartTheNextLine() throws IOException {
+        // each near miss stops matching on the LF that ends its line
+        String content = "--\n--b\n--bound\n--boundar\n-\n\n--boundary+\n--boundaryx";
+        String text = content + "\n--boundary\nLine 2\n--boundary--\n";
+
+        for (int chunk = 1; chunk <= text.length(); chunk++) {
+            BufferedLineReaderInputStream buffer = new BufferedLineReaderInputStream(chunked(text, chunk), 4096);
+            MimeBoundaryInputStream part = new MimeBoundaryInputStream(buffer, "boundary");
+            Assert.assertEquals("source read size " + chunk, content, read(part, 3));
+            Assert.assertFalse(part.isLastPart());
+            MimeBoundaryInputStream second = new MimeBoundaryInputStream(buffer, "boundary");
+            Assert.assertEquals("source read size " + chunk, "Line 2", read(second, 3));
+            Assert.assertTrue(second.isLastPart());
+        }
+    }
+
+    @Test
     public void readingAfterTheBufferIsTruncatedShouldEndThePart() throws IOException {
         StringBuilder text = new StringBuilder("Line 1\r\n");
         while (text.length() < 3 * 4096) {

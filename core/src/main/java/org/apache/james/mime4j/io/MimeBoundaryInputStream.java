@@ -37,6 +37,7 @@ import java.io.IOException;
 public class MimeBoundaryInputStream extends LineReaderInputStream {
 
     private final byte[] boundary;
+    private final boolean boundaryHasLf;
     private final boolean strict;
 
     private boolean eof;
@@ -103,6 +104,11 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         for (int i = 0; i < boundaryBytes.length(); i++) {
             this.boundary[i + 2] = boundaryBytes.byteAt(i);
         }
+        boolean hasLf = false;
+        for (byte b : this.boundary) {
+            hasLf |= b == '\n';
+        }
+        this.boundaryHasLf = hasLf;
 
         if (inbuffer.hasBufferedData()) {
             // Scan the bytes already buffered before reading more: the enclosing part may hold no more
@@ -327,6 +333,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
             matched = 0;
         }
         for (;;) {
+            int lfFrom = searchPos;
             if (searchAtLineStart) {
                 int cur = searchPos + matched;
                 while (matched < boundary.length && cur < end && buffer.byteAt(cur) == (boundary[matched] & 0xff)) {
@@ -361,11 +368,15 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                         }
                     }
                 }
-                // Not a delimiter
+                // Not a delimiter. The bytes matched equal the start of the delimiter, which holds no
+                // LF in any real boundary: look for the next line start after them
+                if (!boundaryHasLf) {
+                    lfFrom = searchPos + matched;
+                }
                 searchAtLineStart = false;
                 matched = 0;
             }
-            int lf = buffer.indexOf((byte) '\n', searchPos, end - searchPos);
+            int lf = buffer.indexOf((byte) '\n', lfFrom, end - lfFrom);
             if (lf == -1) {
                 searchPos = end;
                 return -1;
