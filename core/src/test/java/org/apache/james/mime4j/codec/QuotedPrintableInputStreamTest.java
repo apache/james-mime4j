@@ -28,7 +28,9 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.UnsupportedEncodingException;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.james.mime4j.Charsets;
@@ -313,6 +315,50 @@ public class QuotedPrintableInputStreamTest {
         // about N^2 / 2L bytes: some 2 TB here, about a minute
         byte[] encoded = blanksThenX(16 * 1024 * 1024);
         Assert.assertArrayEquals(encoded, decodeReadingBy(encoded, 64));
+    }
+
+    private static String repeat(String text, int times) {
+        StringBuilder sb = new StringBuilder(text.length() * times);
+        for (int i = 0; i < times; i++) {
+            sb.append(text);
+        }
+        return sb.toString();
+    }
+
+    @Test(timeout = 5000)
+    public void bareCarriageReturnsAfterBlanksShouldDecodeInLinearTime() throws Exception {
+        // Each bare CR listed every pending blank in a warning, even for the SILENT monitor:
+        // about n^2 / 8 appends for " \r" repeated, terabytes of garbage for 1 MB
+        // every byte comes out, whatever the order of the CRs and the blanks held back
+        String pairs = repeat(" \r", 200000) + "x";
+        Assert.assertEquals(pairs.length(),
+            readText(new QuotedPrintableInputStream(InputStreams.createAscii(pairs), DecodeMonitor.SILENT)).length());
+
+        String runs = repeat(" ", 200000) + repeat("\r", 200000) + "x";
+        Assert.assertEquals(runs.length(),
+            readText(new QuotedPrintableInputStream(InputStreams.createAscii(runs), DecodeMonitor.SILENT)).length());
+    }
+
+    @Test
+    public void ignoredBlanksWarningShouldListABoundedNumberOfBlanks() throws Exception {
+        final List<String> warnings = new ArrayList<>();
+        DecodeMonitor monitor = new DecodeMonitor() {
+            @Override
+            public boolean warn(String error, String dropDesc) {
+                if (error.equals("ignored blanks")) {
+                    warnings.add(dropDesc);
+                }
+                return false;
+            }
+        };
+        String encoded = repeat(" ", 1000) + "\r\rx";
+        Assert.assertEquals("\r\r" + repeat(" ", 1000) + "x",
+            readText(new QuotedPrintableInputStream(InputStreams.createAscii(encoded), monitor)));
+        Assert.assertEquals(Arrays.asList(repeat(" 32", 64) + " ...", repeat(" 32", 64) + " ..."), warnings);
+
+        warnings.clear();
+        readText(new QuotedPrintableInputStream(InputStreams.createAscii(" \t\rx"), monitor));
+        Assert.assertEquals(Arrays.asList(" 32 9"), warnings);
     }
 
     @Test

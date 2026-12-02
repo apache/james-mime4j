@@ -47,6 +47,9 @@ public class QuotedPrintableInputStream extends InputStream {
 
     private static final int DEFAULT_BUFFER_SIZE = 1024 * 2;
 
+    // Blanks listed in the "ignored blanks" warning, at most
+    private static final int MAX_IGNORED_BLANKS_SHOWN = 64;
+
     private static final byte EQ = 0x3D;
     private static final byte CR = 0x0D;
     private static final byte LF = 0x0A;
@@ -175,8 +178,12 @@ public class QuotedPrintableInputStream extends InputStream {
             }
             blanks.clear();
         } else if (blanks.length() > 0 && !keepblanks) {
-            StringBuilder sb = new StringBuilder(blanks.length() * 3);
-            for (int i = 0; i < blanks.length(); i++) sb.append(" ").append(blanks.byteAt(i));
+            // The blanks stay pending: each bare CR comes here again with all of them, so the
+            // message shows a bounded number of them, not the whole run each time
+            int shown = Math.min(blanks.length(), MAX_IGNORED_BLANKS_SHOWN);
+            StringBuilder sb = new StringBuilder(shown * 4 + 4);
+            for (int i = 0; i < shown; i++) sb.append(" ").append(blanks.byteAt(i));
+            if (shown < blanks.length()) sb.append(" ...");
             if (monitor.warn("ignored blanks", sb.toString()))
                 throw new IOException("ignored blanks");
         }
