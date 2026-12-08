@@ -169,6 +169,21 @@ public class StrictMimeTokenStreamTest {
     }
 
     @Test
+    public void stopBeforeAnObsoleteFieldReadAheadShouldEndTheHeaderInStrictMode() throws Exception {
+        String msg = "Subject: a\r\nFrom : b@example.com\r\n\r\nbody\r\n";
+        MimeTokenStream stream = new MimeTokenStream(MimeConfig.custom().setStrictParsing(true).build());
+        stream.parse(new ByteArrayInputStream(msg.getBytes(StandardCharsets.US_ASCII)));
+        stream.next(); // T_START_HEADER
+        Assert.assertEquals(EntityState.T_FIELD, stream.next());
+        stream.stop();
+
+        EntityState state;
+        do {
+            state = stream.next();
+        } while (state != EntityState.T_END_OF_STREAM);
+    }
+
+    @Test
     public void stopAtTheEndOfAMessageRfc822HeaderShouldNotParseTheEncapsulatedMessage() throws Exception {
         String msg = "Subject: a\r\nContent-Type: message/rfc822\r\n\r\n"
             + "From: b@example.org\r\nSubject: c\r\n\r\nbody\r\n";
@@ -238,4 +253,47 @@ public class StrictMimeTokenStreamTest {
             state = stream.next();
         } while (state != EntityState.T_END_OF_STREAM);
     }
+
+    @Test
+    public void obsoleteHeaderShouldBeReportedAsObsoleteInStrictMode() throws Exception {
+        String msg = "Subject : hello\r\n\r\nbody\r\n";
+        final List<String> warnings = new ArrayList<>();
+        MimeTokenStream stream = new MimeTokenStream(MimeConfig.custom().setStrictParsing(true).build(),
+            new org.apache.james.mime4j.codec.DecodeMonitor() {
+                @Override
+                public boolean warn(String error, String dropDesc) {
+                    warnings.add(error);
+                    return true;
+                }
+
+                @Override
+                public boolean isListening() {
+                    return true;
+                }
+            }, null);
+        stream.parse(new ByteArrayInputStream(msg.getBytes(StandardCharsets.US_ASCII)));
+        Assert.assertEquals(EntityState.T_START_HEADER, stream.next());
+        try {
+            stream.next();
+            Assert.fail("MimeParseEventException expected");
+        } catch (MimeParseEventException e) {
+            Assert.assertEquals(Event.OBSOLETE_HEADER, e.getEvent());
+        }
+        Assert.assertEquals(Arrays.asList(Event.OBSOLETE_HEADER.toString()), warnings);
+    }
+
+    @Test
+    public void obsoleteHeaderShouldBeReportedAsObsoleteWithTheDefaultStrictMonitor() throws Exception {
+        String msg = "Subject : hello\r\n\r\nbody\r\n";
+        MimeTokenStream stream = new MimeTokenStream(MimeConfig.custom().setStrictParsing(true).build());
+        stream.parse(new ByteArrayInputStream(msg.getBytes(StandardCharsets.US_ASCII)));
+        Assert.assertEquals(EntityState.T_START_HEADER, stream.next());
+        try {
+            stream.next();
+            Assert.fail("MimeParseEventException expected");
+        } catch (MimeParseEventException e) {
+            Assert.assertEquals(Event.OBSOLETE_HEADER, e.getEvent());
+        }
+    }
+
 }

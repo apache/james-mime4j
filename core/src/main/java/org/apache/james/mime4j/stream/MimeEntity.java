@@ -344,6 +344,14 @@ class MimeEntity implements EntityStateMachine {
                 Field parsedField = bodyDescBuilder.addField(rawfield);
                 field = parsedField != null ? parsedField : rawfield;
                 return true;
+            } catch (MimeParseEventException e) {
+                if (stopped) {
+                    // Nothing, or only the line read ahead, is left to parse: the header ends here
+                    return false;
+                }
+                // the monitor turned an event of a valid field, such as OBSOLETE_HEADER, into a
+                // failure: report that event, not INVALID_HEADER, and do not warn a second time
+                throw e;
             } catch (MimeException e) {
                 if (stopped) {
                     // Nothing, or only the line read ahead, is left to parse: the header ends here
