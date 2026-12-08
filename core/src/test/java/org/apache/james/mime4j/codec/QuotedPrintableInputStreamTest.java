@@ -387,4 +387,49 @@ public class QuotedPrintableInputStreamTest {
                 new String(decodeReadingBy(encoded.getBytes("US-ASCII"), readSize), "US-ASCII"));
         }
     }
+
+    // decodes with a buffer of bufsize bytes, reading readSize bytes at a time
+    private static byte[] decodeWith(String encoded, int bufsize, int readSize, boolean strict) throws IOException {
+        QuotedPrintableInputStream decoder = new QuotedPrintableInputStream(bufsize,
+            new ByteArrayInputStream(encoded.getBytes(Charsets.ISO_8859_1)), strict);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[readSize];
+        int n;
+        while ((n = decoder.read(buf, 0, readSize)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    // The run loop of read0 decodes escapes and single spaces: an escape cut by the end of the
+    // buffer, a space at the last free byte of the caller's buffer and an escape before a soft
+    // line break go through the general path, with the same result
+    @Test
+    public void runLoopShouldDecodeTheSameWhateverTheBufferAndReadSizes() throws IOException {
+        String[] encoded = {
+            "R=C3=A9union de lundi =C3=A0 10h",
+            "a=C3=A9=\r\nb c=E9=\r\n=E9 d=3D=3d e",
+            "abc =C3=A9\r\nd  e \r\nf=\r\n g=c3=a9",
+            "x=4 y=ZZ z=4\r\nw =",
+        };
+        // the decoded bytes, read as ISO-8859-1: "\u00c3\u00a9" is the UTF-8 of an e acute
+        String[] expected = {
+            "R\u00c3\u00a9union de lundi \u00c3\u00a0 10h",
+            "a\u00c3\u00a9b c\u00e9\u00e9 d== e",
+            "abc \u00c3\u00a9\r\nd  e\r\nf g\u00c3\u00a9",
+            null,
+        };
+        for (int k = 0; k < encoded.length; k++) {
+            byte[] reference = decodeWith(encoded[k], 1024, 1024, false);
+            if (expected[k] != null) {
+                Assert.assertEquals(expected[k], new String(reference, Charsets.ISO_8859_1));
+            }
+            for (int bufsize = 4; bufsize <= 12; bufsize++) {
+                for (int readSize = 1; readSize <= 5; readSize++) {
+                    Assert.assertArrayEquals(encoded[k] + " bufsize " + bufsize + " read " + readSize,
+                        reference, decodeWith(encoded[k], bufsize, readSize, false));
+                }
+            }
+        }
+    }
 }
