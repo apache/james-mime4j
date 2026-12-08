@@ -243,6 +243,28 @@ public class QuotedPrintableInputStream extends InputStream {
             }
 
             while (pos < limit && index < to) {
+                if (!lastWasCR && blanks.length() == 0) {
+                    // The common case: a run of plain bytes (neither blank, control nor '=') with no
+                    // blank held back, copied as is with locals only. The byte that ends the run
+                    // takes the general path below.
+                    final byte[] src = encoded;
+                    int p = pos;
+                    int i = index;
+                    final int stop = p + Math.min(limit - p, to - i);
+                    while (p < stop) {
+                        byte c = src[p];
+                        if ((c & 0xFF) <= SP || c == EQ) {
+                            break;
+                        }
+                        buffer[i++] = c;
+                        p++;
+                    }
+                    pos = p;
+                    index = i;
+                    if (p == stop) {
+                        continue;
+                    }
+                }
                 int b = encoded[pos++] & 0xFF;
 
                 if (!lastWasCR) {
