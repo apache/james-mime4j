@@ -143,14 +143,15 @@ public class ContentUtil {
         if (string == null) {
             return null;
         }
-        if (!CharsetUtil.isASCII(string)) {
-            return encode(StandardCharsets.UTF_8, string);
+        // UTF-8 gives the same bytes as US-ASCII for an ASCII string: one pass of the JDK
+        // encoder rather than an ASCII test then a copy, both char by char. An unpaired
+        // surrogate becomes '?', as with Charset#encode.
+        if (string instanceof String) {
+            byte[] bytes = ((String) string).getBytes(StandardCharsets.UTF_8);
+            return new ByteArrayBuffer(bytes, true);
         }
-        ByteArrayBuffer buf = new ByteArrayBuffer(string.length());
-        for (int i = 0; i < string.length(); i++) {
-            buf.append((byte) string.charAt(i));
-        }
-        return buf;
+        // another CharSequence is encoded where it is, without a String copy of it first
+        return encode(StandardCharsets.UTF_8, string);
     }
 
     /**
