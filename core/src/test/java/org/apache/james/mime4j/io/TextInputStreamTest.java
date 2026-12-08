@@ -355,4 +355,108 @@ public class TextInputStreamTest {
         return out.toByteArray();
     }
 
+    @Test
+    public void zeroLengthReadAtTheEndShouldReturnEndOfStreamAsByteArrayInputStream() throws IOException {
+        // MIME4J-241: -1, as ByteArrayInputStream, rather than the 0 InputStream#read specifies
+        InputStream in = new TextInputStream("a", Charsets.US_ASCII, 1024);
+        Assert.assertEquals(0, in.read(new byte[4], 0, 0));
+        Assert.assertEquals('a', in.read());
+        Assert.assertEquals(-1, in.read(new byte[4], 0, 0));
+        Assert.assertEquals(new java.io.ByteArrayInputStream(new byte[0]).read(new byte[4], 0, 0),
+            in.read(new byte[4], 0, 0));
+    }
+
+    @Test
+    public void secondResetShouldGoBackToTheSameMark() throws IOException {
+        InputStream in = new TextInputStream("abc", Charsets.US_ASCII, 1024);
+        in.mark(10);
+        Assert.assertEquals('a', in.read());
+        in.reset();
+        Assert.assertEquals('a', in.read());
+        in.reset();
+        Assert.assertEquals('a', in.read());
+        Assert.assertEquals('b', in.read());
+        in.reset();
+        Assert.assertEquals("abc", new String(drain(in), Charsets.US_ASCII));
+    }
+
+    @Test
+    public void readWithOverflowingOffsetAndLengthShouldThrowWithoutConsuming() throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            text.append('a');
+        }
+        // buffer size 1: the bytes were copied one chunk at a time until off reached b.length
+        InputStream in = new TextInputStream(text.toString(), Charsets.US_ASCII, 1);
+        try {
+            in.read(new byte[17], 1, Integer.MAX_VALUE);
+            Assert.fail("IndexOutOfBoundsException expected");
+        } catch (IndexOutOfBoundsException expected) {
+            // len > b.length - off
+        }
+        Assert.assertEquals(100, drain(in).length);
+    }
+
+    @Test
+    public void readWithOverflowingOffsetAndLengthShouldThrowOnAShortText() throws IOException {
+        InputStream in = new TextInputStream("a", Charsets.US_ASCII, 1024);
+        try {
+            in.read(new byte[4], 1, Integer.MAX_VALUE);
+            Assert.fail("IndexOutOfBoundsException expected");
+        } catch (IndexOutOfBoundsException expected) {
+            // len > b.length - off
+        }
+        Assert.assertEquals('a', in.read());
+    }
+
+    @Test
+    public void availableShouldNotExceedTheBytesLeftWhenASurrogatePairIsReplaced() throws IOException {
+        InputStream in = new TextInputStream("a\uD83D\uDE00", Charsets.US_ASCII, 1024);
+        Assert.assertEquals(2, in.available());
+        Assert.assertArrayEquals("a?".getBytes(Charsets.US_ASCII), drain(in));
+    }
+
+    @Test
+    public void availableShouldNotExceedTheBytesLeftAtAnyPosition() throws IOException {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 300; i++) {
+            sb.append(i % 7 == 0 ? "\uD83D\uDE00" : "a");
+        }
+        sb.append('\uD800'); // a lone surrogate, malformed: replaced by one byte
+        String text = sb.toString();
+        byte[] expected = drain(new TextInputStream(text, Charsets.US_ASCII, 16));
+        InputStream in = new TextInputStream(text, Charsets.US_ASCII, 16);
+        for (int read = 0; read <= expected.length; read++) {
+            int available = in.available();
+            Assert.assertTrue(available + " > " + (expected.length - read) + " at " + read,
+                available <= expected.length - read);
+            if (read == 100) {
+                in.mark(0);
+            }
+            if (in.read() == -1) {
+                break;
+            }
+        }
+        in.reset();
+        Assert.assertEquals(expected.length - 100, in.available());
+    }
+
+    @Test
+    public void availableShouldStayALowerBoundPastItsHorizon() throws IOException {
+        StringBuilder sb = new StringBuilder();
+        // a surrogate pair cut by the 64K chars available() looks at
+        for (int i = 0; i < 64 * 1024 - 1; i++) {
+            sb.append('a');
+        }
+        sb.append("\uD83D\uDE00");
+        for (int i = 0; i < 10; i++) {
+            sb.append("\uD83D\uDE00");
+        }
+        String text = sb.toString();
+        InputStream in = new TextInputStream(text, Charsets.US_ASCII, 1024);
+        int available = in.available();
+        Assert.assertEquals(64 * 1024 - 1, available);
+        Assert.assertEquals(64 * 1024 - 1 + 11, drain(in).length);
+    }
+
 }
