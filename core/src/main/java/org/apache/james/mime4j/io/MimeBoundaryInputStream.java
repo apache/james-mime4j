@@ -335,11 +335,19 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         for (;;) {
             int lfFrom = searchPos;
             if (searchAtLineStart) {
-                int cur = searchPos + matched;
-                while (matched < boundary.length && cur < end && buffer.byteAt(cur) == (boundary[matched] & 0xff)) {
-                    matched++;
-                    cur++;
+                // On the backing array with locals: [searchPos, end) lies in [pos, limit), checked
+                // above, so the range tests of byteAt and a field write per byte are not needed
+                final byte[] buf = buffer.buf();
+                final byte[] delim = boundary;
+                final int m = matched;
+                int cur = searchPos + m;
+                final int n = Math.min(delim.length - m, end - cur);
+                int k = 0;
+                while (k < n && buf[cur + k] == delim[m + k]) {
+                    k++;
                 }
+                matched = m + k;
+                cur += k;
                 if (matched < boundary.length) {
                     if (cur >= end && !eof) {
                         // Undecided: wait for more data
