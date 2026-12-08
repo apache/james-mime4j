@@ -306,39 +306,20 @@ public class QuotedPrintableInputStream extends InputStream {
                 }
                 int b = encoded[pos++] & 0xFF;
 
-                if (!lastWasCR) {
-                    if (b > SP) {
-                        // The common case: a plain byte (neither blank, control nor '=') with no blank
-                        // held back. transfer would write it as is.
-                        if (b != EQ && blanks.length() == 0) {
-                            buffer[index++] = (byte) b;
-                            continue;
+                // Plain bytes, and single spaces between them, were taken by the run loop above
+                if (!lastWasCR && b <= SP && b != CR && b != LF && WHITESPACE[b]) {
+                    // a blank: held back as a possible trailing blank, along with the blanks that
+                    // follow it in the buffer (no CR nor LF among them)
+                    int start = pos - 1;
+                    while (pos < limit) {
+                        int c = encoded[pos] & 0xFF;
+                        if (c == CR || c == LF || !WHITESPACE[c]) {
+                            break;
                         }
-                    } else if (b != CR && b != LF && WHITESPACE[b]) {
-                        // A single space between two plain bytes is not trailing: written along with
-                        // the next byte instead of being held back in blanks
-                        if (b == SP && pos < limit && to - index >= 2 && blanks.length() == 0) {
-                            int next = encoded[pos] & 0xFF;
-                            if (next > SP && next != EQ) {
-                                buffer[index++] = SP;
-                                buffer[index++] = (byte) next;
-                                pos++;
-                                continue;
-                            }
-                        }
-                        // a blank, as below: held back as a possible trailing blank, along with the
-                        // blanks that follow it in the buffer (no CR nor LF among them)
-                        int start = pos - 1;
-                        while (pos < limit) {
-                            int c = encoded[pos] & 0xFF;
-                            if (c == CR || c == LF || !WHITESPACE[c]) {
-                                break;
-                            }
-                            pos++;
-                        }
-                        blanks.append(encoded, start, pos - start);
-                        continue;
+                        pos++;
                     }
+                    blanks.append(encoded, start, pos - start);
+                    continue;
                 }
 
                 if (lastWasCR && b != LF) {
@@ -441,15 +422,8 @@ public class QuotedPrintableInputStream extends InputStream {
      * @return Numeric value of hexadecimal character.
      */
     private int convert(int c) {
-        if (c >= '0' && c <= '9') {
-            return (c - '0');
-        } else if (c >= 'A' && c <= 'F') {
-            return (0xA + (c - 'A'));
-        } else if (c >= 'a' && c <= 'f') {
-            return (0xA + (c - 'a'));
-        } else {
-            return -1;
-        }
+        // one table with the run loop of read0, so that an escape decodes the same on both paths
+        return c < 0 ? -1 : HEX[c];
     }
 
     @Override
