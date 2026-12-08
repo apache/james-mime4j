@@ -55,6 +55,22 @@ public class QuotedPrintableInputStream extends InputStream {
     private static final byte LF = 0x0A;
     private static final byte SP = 0x20;
 
+    // the value of each hexadecimal digit, as convert gives it; -1 for any other byte
+    private static final int[] HEX = new int[256];
+
+    static {
+        for (int c = 0; c < 256; c++) {
+            HEX[c] = -1;
+        }
+        for (int c = '0'; c <= '9'; c++) {
+            HEX[c] = c - '0';
+        }
+        for (int c = 'A'; c <= 'F'; c++) {
+            HEX[c] = 0xA + (c - 'A');
+            HEX[c + ('a' - 'A')] = 0xA + (c - 'A');
+        }
+    }
+
     // Character.isWhitespace for each byte value, without the Unicode lookup
     private static final boolean[] WHITESPACE = new boolean[256];
 
@@ -244,24 +260,47 @@ public class QuotedPrintableInputStream extends InputStream {
 
             while (pos < limit && index < to) {
                 if (!lastWasCR && blanks.length() == 0) {
-                    // The common case: a run of plain bytes (neither blank, control nor '=') with no
-                    // blank held back, copied as is with locals only. The byte that ends the run
-                    // takes the general path below.
+                    // The common case: a run of plain bytes (neither blank, control nor '='), single
+                    // spaces between them and well-formed escapes, with no blank held back, decoded
+                    // with locals only. The byte that ends the run takes the general path below.
                     final byte[] src = encoded;
+                    final int lim = limit;
                     int p = pos;
                     int i = index;
-                    final int stop = p + Math.min(limit - p, to - i);
-                    while (p < stop) {
-                        byte c = src[p];
-                        if ((c & 0xFF) <= SP || c == EQ) {
+                    while (p < lim && i < to) {
+                        int c = src[p] & 0xFF;
+                        if (c > SP && c != EQ) {
+                            buffer[i++] = (byte) c;
+                            p++;
+                        } else if (c == EQ) {
+                            // "=XY" with both digits buffered: its value does not depend on what
+                            // follows, so on the read sizes neither
+                            if (p + 2 >= lim) {
+                                break;
+                            }
+                            int upper = HEX[src[p + 1] & 0xFF];
+                            int lower = HEX[src[p + 2] & 0xFF];
+                            if ((upper | lower) < 0) {
+                                break;
+                            }
+                            buffer[i++] = (byte) ((upper << 4) | lower);
+                            p += 3;
+                        } else if (c == SP && p + 1 < lim && i + 1 < to) {
+                            // a single space between two plain bytes is not trailing
+                            int next = src[p + 1] & 0xFF;
+                            if (next <= SP || next == EQ) {
+                                break;
+                            }
+                            buffer[i++] = SP;
+                            buffer[i++] = (byte) next;
+                            p += 2;
+                        } else {
                             break;
                         }
-                        buffer[i++] = c;
-                        p++;
                     }
                     pos = p;
                     index = i;
-                    if (p == stop) {
+                    if (p == lim || i == to) {
                         continue;
                     }
                 }
