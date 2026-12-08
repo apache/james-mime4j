@@ -37,6 +37,8 @@ class TextInputStream extends InputStream {
     // chars copied at once from the text into the window: enough to amortize an encode call,
     // small enough not to weigh on the allocation of each body written
     private static final int WINDOW_SIZE = 256;
+    // chars available() looks at: a bounded cost per call, whatever the length of the text
+    private static final int AVAILABLE_HORIZON = 64 * 1024;
 
     private final CharsetEncoder encoder;
     private final CharSequence text;
@@ -157,12 +159,17 @@ class TextInputStream extends InputStream {
         return !this.bbuf.hasRemaining() && this.flushed;
     }
 
+    /**
+     * Reads up to len bytes. At the end of the stream this returns -1 even when len is 0, as
+     * {@link java.io.ByteArrayInputStream} does (MIME4J-241); before the end, a len of 0 returns 0.
+     */
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
         if (b == null) {
             throw new NullPointerException();
         }
-        if (off < 0 || len < 0 || off + len > b.length) {
+        // len > b.length - off rather than off + len > b.length, which overflows
+        if (off < 0 || len < 0 || len > b.length - off) {
             throw new IndexOutOfBoundsException();
         }
         if (atEnd()) {
@@ -240,12 +247,20 @@ class TextInputStream extends InputStream {
     }
 
     /**
-     * The encoded bytes not read yet, plus one per char not encoded yet: a char encodes to one
-     * byte at least, so this does not exceed what can be read.
+     * The encoded bytes not read yet, plus one per code point of the next chars not encoded yet,
+     * up to {@link #AVAILABLE_HORIZON} chars: a code point (a char, or a surrogate pair) encodes
+     * to one byte at least, even when it is replaced, so this does not exceed what can be read.
+     * One per char would: an unmappable surrogate pair is replaced by a single byte in US-ASCII.
      */
     @Override
     public int available() throws IOException {
-        long available = (long) this.bbuf.remaining() + (this.length - position());
+        int pos = position();
+        int end = (int) Math.min(this.length, (long) pos + AVAILABLE_HORIZON);
+        if (end < this.length && end > pos && Character.isHighSurrogate(this.text.charAt(end - 1))) {
+            // counted alone, the high surrogate of a pair cut by the horizon would add one
+            end--;
+        }
+        long available = (long) this.bbuf.remaining() + Character.codePointCount(this.text, pos, end);
         return (int) Math.min(Integer.MAX_VALUE, available);
     }
 
@@ -260,13 +275,13 @@ class TextInputStream extends InputStream {
 
     /**
      * Encodes the text again from its start and skips the bytes before the mark: the encoding
-     * restarts where a stateful charset is in its initial state, and gives the same bytes.
+     * restarts where a stateful charset is in its initial state, and gives the same bytes. The
+     * mark stays valid: each reset goes back to it, until the next {@link #mark(int)}.
      */
     @Override
     public void reset() throws IOException {
         if (this.mark != -1) {
             long target = this.mark;
-            this.mark = -1;
             moveTo(0);
             this.encoder.reset();
             this.encoded = false;
