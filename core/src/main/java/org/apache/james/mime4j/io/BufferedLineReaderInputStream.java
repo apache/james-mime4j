@@ -26,6 +26,8 @@ import org.apache.james.mime4j.util.RecycledByteArrayBuffer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.SoftReference;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * Input buffer that can be used to search for patterns using Quick Search
@@ -333,8 +335,36 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         if (off < this.bufpos || len < 0 || off + len > this.buflen) {
             throw new IndexOutOfBoundsException();
         }
-        for (int i = off; i < off + len; i++) {
-            if (this.buffer[i] == b) {
+        return indexOf(this.buffer, b, off, off + len);
+    }
+
+    private static final boolean FAST_LONG_READS = !System.getProperty("java.specification.version", "1.8").startsWith("1.");
+    private static final long LOW_BITS = 0x0101010101010101L;
+    private static final long HIGH_BITS = 0x8080808080808080L;
+
+    /**
+     * The index of the first b in buffer[from, to), or -1. A long stretch is scanned eight
+     * bytes at a time where the JDK reads a long at once (Java 9 and later): the bytes equal
+     * to b become zero bytes, and the "has a zero byte" test finds the first of them. Bytes
+     * after a zero byte may test as zero too, but never the bytes before it, so the index
+     * returned is exact.
+     */
+    static int indexOf(byte[] buffer, byte b, int from, int to) {
+        int i = from;
+        if (FAST_LONG_READS && to - from >= 16) {
+            final long pattern = (b & 0xffL) * LOW_BITS;
+            final ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
+            for (; i <= to - 8; i += 8) {
+                long x = bb.getLong(i) ^ pattern;
+                long t = (x - LOW_BITS) & ~x & HIGH_BITS;
+                if (t != 0) {
+                    // little endian: the lowest set bit is in the first matching byte
+                    return i + (Long.numberOfTrailingZeros(t) >>> 3);
+                }
+            }
+        }
+        for (; i < to; i++) {
+            if (buffer[i] == b) {
                 return i;
             }
         }
