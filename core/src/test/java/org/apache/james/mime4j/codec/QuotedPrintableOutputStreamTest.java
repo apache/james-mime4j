@@ -148,4 +148,46 @@ public class QuotedPrintableOutputStreamTest {
         qp.close();
         Assert.assertEquals("a--b\r\n=2Dx", out.toString("US-ASCII"));
     }
+
+    @Test
+    public void encodeShouldRoundTripRandomBytesWhateverTheChunksAndBufferSize() throws Exception {
+        java.util.Random random = new java.util.Random(42);
+        byte[] alphabet = "ab-.= \t\r\nZ~\u0000".getBytes("ISO-8859-1");
+        for (int round = 0; round < 2000; round++) {
+            byte[] input = new byte[random.nextInt(300)];
+            for (int i = 0; i < input.length; i++) {
+                input[i] = random.nextInt(4) == 0 ? (byte) random.nextInt(256) : alphabet[random.nextInt(alphabet.length)];
+            }
+            boolean binary = random.nextBoolean();
+            byte[] whole = encode(input, binary, 1024, input.length + 1, random);
+            byte[] chunked = encode(input, binary, 1 + random.nextInt(8), 1 + random.nextInt(10), random);
+            Assert.assertArrayEquals(whole, chunked);
+            String encoded = new String(whole, "ISO-8859-1");
+            for (String line : encoded.split("\r\n")) {
+                Assert.assertFalse(encoded, line.startsWith("-"));
+                Assert.assertTrue(encoded, line.length() <= 76);
+                Assert.assertFalse(encoded, line.contains("."));
+            }
+            ByteArrayOutputStream decoded = new ByteArrayOutputStream();
+            QuotedPrintableInputStream in = new QuotedPrintableInputStream(new java.io.ByteArrayInputStream(whole));
+            int b;
+            while ((b = in.read()) != -1) {
+                decoded.write(b);
+            }
+            Assert.assertArrayEquals(encoded, input, decoded.toByteArray());
+        }
+    }
+
+    private static byte[] encode(byte[] input, boolean binary, int bufferSize, int maxChunk, java.util.Random random) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        QuotedPrintableOutputStream qp = new QuotedPrintableOutputStream(bufferSize, out, binary);
+        int off = 0;
+        while (off < input.length) {
+            int len = Math.min(input.length - off, 1 + random.nextInt(maxChunk));
+            qp.write(input, off, len);
+            off += len;
+        }
+        qp.close();
+        return out.toByteArray();
+    }
 }
