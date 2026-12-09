@@ -83,9 +83,54 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
     }
 
     private void encodeChunk(byte[] buffer, int off, int len) throws IOException {
-        for (int inputIndex = off; inputIndex < len + off; inputIndex++) {
-            encode(buffer[inputIndex]);
+        final int end = off + len;
+        int i = off;
+        while (i < end) {
+            if (!pendingSpace && !pendingTab && !pendingCR) {
+                i = copyPlainRun(buffer, i, end);
+                if (i == end) {
+                    break;
+                }
+            }
+            encode(buffer[i++]);
         }
+    }
+
+    /**
+     * Copies the run of plain bytes starting at buffer[i], with nothing pending, the way plain()
+     * would one by one, and returns the index of the first byte left to encode(). The run stops
+     * before any byte plain() does not write as it is (blanks, line breaks, controls, non
+     * US-ASCII, '=', '.', a dash that would start a line) and before a soft break is due, so
+     * that these keep their single place in encode().
+     */
+    private int copyPlainRun(byte[] buffer, int i, int end) throws IOException {
+        final byte[] ob = outBuffer;
+        int o = outputIndex;
+        int softBreakIn = nextSoftBreak;
+        boolean atLineStart = lineStart;
+        while (i < end) {
+            final byte c = buffer[i];
+            // a byte of 0x80 or more is negative: c <= SP sends it to encode() too
+            if (c <= SP || c > QUOTED_PRINTABLE_LAST_PLAIN || c == EQ || c == DOT
+                    || (c == DASH && atLineStart) || softBreakIn <= 2) {
+                break;
+            }
+            ob[o++] = c;
+            softBreakIn--;
+            atLineStart = false;
+            i++;
+            if (o == ob.length) {
+                outputIndex = o;
+                nextSoftBreak = softBreakIn;
+                lineStart = atLineStart;
+                flushOutput();
+                o = 0;
+            }
+        }
+        outputIndex = o;
+        nextSoftBreak = softBreakIn;
+        lineStart = atLineStart;
+        return i;
     }
 
     private void completeEncoding() throws IOException {
@@ -99,6 +144,9 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
     }
 
     private void writePending() throws IOException {
+        if (!pendingSpace && !pendingTab && !pendingCR) {
+            return;
+        }
         if (pendingSpace) {
             plain(SP);
         } else if (pendingTab) {
