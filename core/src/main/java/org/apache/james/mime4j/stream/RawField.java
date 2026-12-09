@@ -177,6 +177,9 @@ public final class RawField implements Field {
      * a multi-byte sequence must not split it.
      */
     private static String decodeUnfolded(ByteSequence raw, int off, int len) {
+        if (raw instanceof ByteArrayBuffer) {
+            return decodeUnfolded((ByteArrayBuffer) raw, off, len);
+        }
         ByteArrayBuffer unfolded = null;
         for (int i = off; i < len; i++) {
             byte b = raw.byteAt(i);
@@ -194,6 +197,30 @@ public final class RawField implements Field {
         if (unfolded == null) {
             return ContentUtil.decode(raw, off, len - off, StandardCharsets.UTF_8);
         }
+        return ContentUtil.decode(unfolded, 0, unfolded.length(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The same on the backing array: each line between two line breaks is copied at once.
+     */
+    private static String decodeUnfolded(ByteArrayBuffer rawBuffer, int off, int len) {
+        final byte[] raw = rawBuffer.buffer();
+        ByteArrayBuffer unfolded = null;
+        int segmentStart = off;
+        for (int i = off; i < len; i++) {
+            byte b = raw[i];
+            if (b == '\r' || b == '\n') {
+                if (unfolded == null) {
+                    unfolded = new ByteArrayBuffer(len - off);
+                }
+                unfolded.append(raw, segmentStart, i - segmentStart);
+                segmentStart = i + 1;
+            }
+        }
+        if (unfolded == null) {
+            return ContentUtil.decode(rawBuffer, off, len - off, StandardCharsets.UTF_8);
+        }
+        unfolded.append(raw, segmentStart, len - segmentStart);
         return ContentUtil.decode(unfolded, 0, unfolded.length(), StandardCharsets.UTF_8);
     }
 
