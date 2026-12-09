@@ -22,6 +22,8 @@ package org.apache.james.mime4j.codec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.SoftReference;
+import java.util.Arrays;
+import java.util.Base64;
 
 import org.apache.james.mime4j.util.BufferRecycler;
 import org.apache.james.mime4j.util.ByteArrayBuffer;
@@ -57,6 +59,48 @@ public class Base64InputStream extends InputStream {
 
     private static final byte BASE64_PAD = '=';
 
+    /**
+     * From Java 21 the JDK decodes Base64 with vector instructions (an intrinsic of
+     * {@code Base64.Decoder}, on x86 with AVX2 and on AArch64), several times faster than the
+     * table lookups below: whole lines are then handed to it. Before, its decoder is slower than
+     * ours and is not used. The version is a heuristic: where the intrinsic is missing (an older
+     * CPU, another VM, {@code -XX:-UseBase64Intrinsics}), set
+     * {@code james.mime4j.base64.jdk.decoder.enabled} to {@code false}.
+     */
+    private static final boolean JDK_DECODER = javaVersion() >= 21
+        && Boolean.parseBoolean(System.getProperty("james.mime4j.base64.jdk.decoder.enabled", "true"));
+    private static final Base64.Decoder BASIC_DECODER = Base64.getDecoder();
+    /** The longest line, in chars, a batch takes. */
+    private static final int MAX_LINE = 1000;
+    /** About how many chars a batch of lines holds. */
+    private static final int BATCH_CHARS = 2048;
+    /** The fewest chars worth a call to the JDK. */
+    private static final int MIN_BATCH_CHARS = 256;
+    private static final int LEARNING_ATTEMPTS = 4;
+    /** Line starts with no batch before the length of the lines is learnt again. */
+    private static final int MAX_MISSES = 4;
+    /** Clean batches in a row, after a failure, before the next ones go to the JDK unchecked. */
+    private static final int CHECKED_BATCHES = 4;
+    /** Batches that are not only chars of the alphabet before no other is tried. */
+    private static final int MAX_FAILURES = 8;
+
+    private static int javaVersion() {
+        return javaVersion(System.getProperty("java.specification.version", "1.8"));
+    }
+
+    static int javaVersion(String specificationVersion) {
+        String version = specificationVersion;
+        if (version.startsWith("1.")) {
+            version = version.substring(2);
+        }
+        try {
+            int dot = version.indexOf('.');
+            return Integer.parseInt(dot < 0 ? version : version.substring(0, dot));
+        } catch (NumberFormatException e) {
+            return 8;
+        }
+    }
+
     private static final int EOF = -1;
 
     private final byte[] singleByte = new byte[1];
@@ -73,17 +117,38 @@ public class Base64InputStream extends InputStream {
 
     private final DecodeMonitor monitor;
 
+    // Lines decoded by the JDK (see decodeLines)
+    private int lineLength; // the chars of a line, separator excluded; 0: unknown yet, -1: no batch for this stream
+    private int separatorLength; // 2 for CRLF, 1 for LF
+    private int learningAttempts;
+    private boolean fillStartsLine = true; // the previous fill, if any, ended with LF
+    private byte[] batch; // the lines of a batch without their separators
+    private byte[] pending; // what a batch decoded beyond the reader's buffer
+    private int pendingPosition;
+    private int pendingLength;
+    private boolean checkFirst = true; // check a batch against the alphabet before the JDK: the first one, and the next ones after a failure
+    private int failures; // batches the JDK could not take
+    private int checkedBatches; // clean batches in a row since checkFirst was set
+    private int misses; // line starts where the lines had not the length learnt
+    private int noBatchBefore; // in encoded: the lines of a failed batch, left to the loops
+    int batchesDecoded; // package private for tests
+
     public Base64InputStream(InputStream in, DecodeMonitor monitor) {
         this(ENCODED_BUFFER_SIZE, in, monitor);
     }
 
     protected Base64InputStream(int bufsize, InputStream in, DecodeMonitor monitor) {
+        this(bufsize, in, monitor, JDK_DECODER);
+    }
+
+    Base64InputStream(int bufsize, InputStream in, DecodeMonitor monitor, boolean batchLines) {
         if (in == null)
             throw new IllegalArgumentException();
         this.encoded = getBufferRecycler().allocByteBuffer(1, bufsize);
         this.decodedBuf = new RecycledByteArrayBuffer(getBufferRecycler(), 512);
         this.in = in;
         this.monitor = monitor;
+        this.lineLength = batchLines ? 0 : -1;
     }
 
     public Base64InputStream(InputStream in) {
@@ -162,6 +227,14 @@ public class Base64InputStream extends InputStream {
             index += chunk;
         }
 
+        // or a batch of lines
+        if (pendingPosition < pendingLength && index < to) {
+            int chunk = Math.min(pendingLength - pendingPosition, to - index);
+            System.arraycopy(pending, pendingPosition, buffer, index, chunk);
+            pendingPosition += chunk;
+            index += chunk;
+        }
+
         // eof or pad reached?
 
         if (eof)
@@ -176,6 +249,10 @@ public class Base64InputStream extends InputStream {
             // make sure buffer not empty
 
             while (position == size) {
+                if (size > 0) {
+                    fillStartsLine = encoded[size - 1] == 0x0A;
+                }
+                noBatchBefore = 0;
                 int n = in.read(encoded, 0, encoded.length);
                 if (n == EOF) {
                     eof = true;
@@ -197,6 +274,12 @@ public class Base64InputStream extends InputStream {
             // decode buffer
 
             while (position < size && index < to) {
+                if (sextets == 0 && lineLength >= 0) {
+                    index = decodeLines(buffer, index, to);
+                    if (index == to) {
+                        return to - off;
+                    }
+                }
                 if (sextets == 0) {
                     // fast path: four chars of the alphabet give three bytes
                     final byte[] enc = encoded;
@@ -278,6 +361,154 @@ public class Base64InputStream extends InputStream {
         assert sextets == 0;
         assert index == to;
         return to - off;
+    }
+
+    /**
+     * Decodes, from a quad boundary, a batch of whole lines with the JDK's decoder: lines of the
+     * same length, a multiple of four, each followed by its CRLF (or LF), the last one not
+     * ending with a pad. Their chars are copied without the line breaks, which the per-char loop
+     * skips anyway, and handed to the JDK at once: four chars of the alphabet give three bytes as
+     * below. It rejects anything else (a pad, a blank, a char out of the alphabet): the batch is
+     * then left to the loops below, which decode it and warn the monitor as they always did.
+     * The first batch of a stream, and the batches after such a failure until a few in a row
+     * are clean, are checked against the alphabet before: a body malformed from its start costs
+     * no exception, and the JDK throws a few times at most per stream, since after a few
+     * failures no batch is tried. What does not fit in {@code buffer} is kept for the next
+     * read.
+     *
+     * The length of the lines is learnt at a line start: the first line, or one of the next few.
+     *
+     * @return the new index in {@code buffer}; {@code position} moved past the lines decoded
+     */
+    private int decodeLines(final byte[] buffer, int index, final int to) {
+        final byte[] enc = encoded;
+        final int p = position;
+        if (size - p < MIN_BATCH_CHARS || p < noBatchBefore || lineLength == 0 && !learnLineLength(p)) {
+            return index;
+        }
+        final int length = lineLength;
+        final int stride = length + separatorLength;
+        // no more than a fill holds
+        final int maxLines = Math.max(1, Math.min(BATCH_CHARS / length, encoded.length / stride));
+        int lines = 0;
+        for (int q = p; lines < maxLines && q + stride <= size; q += stride) {
+            if (separatorLength == 2 ? enc[q + length] != 0x0D || enc[q + length + 1] != 0x0A
+                    : enc[q + length] != 0x0A) {
+                break;
+            }
+            if (enc[q + length - 1] == BASE64_PAD) {
+                break;
+            }
+            lines++;
+        }
+        if (lines == 0 && p + stride <= size && atLineStart(p) && ++misses >= MAX_MISSES) {
+            // the lines no longer have the length learnt: learn it again
+            misses = 0;
+            lineLength = ++learningAttempts >= LEARNING_ATTEMPTS ? -1 : 0;
+            return index;
+        }
+        if (lines == 0 || lines * length < Math.min(MIN_BATCH_CHARS, maxLines * length)) {
+            return index;
+        }
+        misses = 0;
+        if (checkFirst && !inAlphabet(enc, p, lines, length, stride)) {
+            checkedBatches = 0;
+            return failed(index, p + lines * stride);
+        }
+        if (batch == null || batch.length < lines * length) {
+            // as long as the first batch, or as the longest one: two arrays at most
+            int capacity = batch == null ? lines : maxLines;
+            batch = new byte[capacity * length];
+            Arrays.fill(batch, (byte) 'A');
+            pending = new byte[capacity * length / 4 * 3];
+        }
+        // the JDK decodes the whole array: after these lines, chars it already took, or 'A's
+        final byte[] chars = batch;
+        for (int i = 0; i < lines; i++) {
+            System.arraycopy(enc, p + i * stride, chars, i * length, length);
+        }
+        try {
+            BASIC_DECODER.decode(chars, pending);
+        } catch (IllegalArgumentException e) {
+            // not only chars of the alphabet: the next batches are checked before
+            checkFirst = true;
+            checkedBatches = 0;
+            Arrays.fill(chars, (byte) 'A');
+            return failed(index, p + lines * stride);
+        }
+        final int decoded = lines * length / 4 * 3;
+        if (checkFirst && (failures == 0 || ++checkedBatches >= CHECKED_BATCHES)) {
+            // clean again: the JDK alone; MAX_FAILURES still bounds what it may throw
+            checkFirst = false;
+            checkedBatches = 0;
+        }
+        position = p + lines * stride;
+        batchesDecoded++;
+        int chunk = Math.min(decoded, to - index);
+        System.arraycopy(pending, 0, buffer, index, chunk);
+        pendingPosition = chunk;
+        pendingLength = decoded;
+        return index + chunk;
+    }
+
+    private boolean atLineStart(int p) {
+        return p == 0 ? fillStartsLine : encoded[p - 1] == 0x0A;
+    }
+
+    /** The loops below decode the lines up to {@code end}, and warn the monitor of what they hold. */
+    private int failed(int index, int end) {
+        noBatchBefore = end;
+        if (++failures >= MAX_FAILURES) {
+            lineLength = -1;
+        }
+        return index;
+    }
+
+    private static boolean inAlphabet(byte[] enc, int p, int lines, int length, int stride) {
+        int bits = 0;
+        for (int line = p; line < p + lines * stride; line += stride) {
+            for (int i = line; i < line + length; i++) {
+                bits |= BASE64_DECODE[enc[i] & 0xff];
+            }
+        }
+        return bits >= 0;
+    }
+
+    /**
+     * Learns the length of the lines from the one starting at {@code p}, if {@code p} starts a
+     * line: a multiple of four chars followed by CRLF or LF. Gives up batches for this stream
+     * after a few lines that do not tell it.
+     */
+    private boolean learnLineLength(final int p) {
+        final byte[] enc = encoded;
+        if (!atLineStart(p)) {
+            return false;
+        }
+        final int end = Math.min(size, p + MAX_LINE + 1);
+        int q = p;
+        while (q < end && enc[q] != 0x0D && enc[q] != 0x0A) {
+            q++;
+        }
+        if (q == size || q + 1 == size && enc[q] == 0x0D) {
+            // the line, or its CRLF, goes on in the next fill: not known yet
+            return false;
+        }
+        int length = q - p;
+        int separator = 0;
+        if (q + 1 < size && enc[q] == 0x0D && enc[q + 1] == 0x0A) {
+            separator = 2;
+        } else if (q < size && enc[q] == 0x0A) {
+            separator = 1;
+        }
+        if (separator > 0 && length > 0 && length % 4 == 0 && length <= MAX_LINE) {
+            lineLength = length;
+            separatorLength = separator;
+            return true;
+        }
+        if (++learningAttempts >= LEARNING_ATTEMPTS) {
+            lineLength = -1;
+        }
+        return false;
     }
 
     private int decodePad(int data, int sextets, final byte[] buffer,

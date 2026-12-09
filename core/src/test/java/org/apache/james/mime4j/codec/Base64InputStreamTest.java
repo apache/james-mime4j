@@ -364,4 +364,237 @@ public class Base64InputStreamTest {
             }
         }
     }
+
+    private static final class CountingMonitor extends DecodeMonitor {
+        int warnings;
+
+        @Override
+        public boolean warn(String error, String dropDesc) {
+            warnings++;
+            return false;
+        }
+
+        @Override
+        public boolean isListening() {
+            return true;
+        }
+    }
+
+    private static final class Outcome {
+        final byte[] decoded; // null: an IOException
+        final int warnings;
+
+        Outcome(byte[] decoded, int warnings) {
+            this.decoded = decoded;
+            this.warnings = warnings;
+        }
+    }
+
+    /** Reads it all with reads of readSize bytes, or with read() when readSize is 0. */
+    private static Outcome decode(byte[] encoded, int chunk, int readSize, boolean strict, boolean batchLines) {
+        CountingMonitor counting = new CountingMonitor();
+        Base64InputStream decoder = new Base64InputStream(1536, chunked(encoded, chunk),
+            strict ? DecodeMonitor.STRICT : counting, batchLines);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            if (readSize == 0) {
+                int b;
+                while ((b = decoder.read()) != -1) {
+                    out.write(b);
+                }
+            } else {
+                byte[] buffer = new byte[readSize + 2];
+                int n;
+                while ((n = decoder.read(buffer, 1, readSize)) != -1) {
+                    Assert.assertTrue("read returned 0", n > 0);
+                    out.write(buffer, 1, n);
+                }
+            }
+            return new Outcome(out.toByteArray(), counting.warnings);
+        } catch (IOException e) {
+            return new Outcome(null, counting.warnings);
+        } finally {
+            try {
+                decoder.close();
+            } catch (IOException ignored) {
+                // closing releases the buffers only
+            }
+        }
+    }
+
+    private static byte[] lines(byte[] chars, int lineLength, String separator, Random random, boolean mixSeparators) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int i = 0; i < chars.length; i += lineLength) {
+            out.write(chars, i, Math.min(lineLength, chars.length - i));
+            String sep = mixSeparators && random.nextInt(8) == 0 ? (separator.equals("\r\n") ? "\n" : "\r\n") : separator;
+            if (i + lineLength < chars.length || random.nextBoolean()) {
+                byte[] s = sep.getBytes(StandardCharsets.US_ASCII);
+                out.write(s, 0, s.length);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    public void batchesOfLinesShouldDecodeAsThePerCharLoopWhateverTheLines() throws Exception {
+        Random random = new Random(7);
+        int[] lineLengths = {76, 76, 64, 72, 4, 8, 60, 1000, 1004, 2000, 74, 77};
+        byte[] noise = {'\r', '\n', ' ', '=', '\t', '*', '-', '_', (byte) 0xC3, 0, 'A', '/'};
+        int batched = 0;
+        for (int round = 0; round < 3000; round++) {
+            byte[] data = new byte[random.nextInt(round % 20 == 0 ? 40000 : 6000)];
+            random.nextBytes(data);
+            byte[] chars = java.util.Base64.getEncoder().encode(data);
+            int lineLength = random.nextInt(4) == 0 ? 1 + random.nextInt(120) : lineLengths[random.nextInt(lineLengths.length)];
+            String separator = random.nextInt(4) == 0 ? "\n" : "\r\n";
+            byte[] encoded = lines(chars, lineLength, separator, random, random.nextInt(10) == 0);
+            int mutations = random.nextInt(3) == 0 ? 1 + random.nextInt(4) : 0;
+            for (int m = 0; m < mutations && encoded.length > 0; m++) {
+                int at = random.nextInt(encoded.length);
+                switch (random.nextInt(3)) {
+                    case 0:
+                        encoded[at] = noise[random.nextInt(noise.length)];
+                        break;
+                    case 1: {
+                        byte[] longer = new byte[encoded.length + 1];
+                        System.arraycopy(encoded, 0, longer, 0, at);
+                        longer[at] = noise[random.nextInt(noise.length)];
+                        System.arraycopy(encoded, at, longer, at + 1, encoded.length - at);
+                        encoded = longer;
+                        break;
+                    }
+                    default: {
+                        byte[] shorter = new byte[encoded.length - 1];
+                        System.arraycopy(encoded, 0, shorter, 0, at);
+                        System.arraycopy(encoded, at + 1, shorter, at, encoded.length - at - 1);
+                        encoded = shorter;
+                    }
+                }
+            }
+            int chunk = random.nextBoolean() ? 1 + random.nextInt(encoded.length + 1) : 4096;
+            int[] readSizes = {0, 1, 2, 3, 5, 100, 1000, 8192};
+            int readSize = random.nextBoolean() ? readSizes[random.nextInt(readSizes.length)] : 1 + random.nextInt(4000);
+            String context = "round " + round + " (line " + lineLength + ", " + mutations + " mutations, chunk " + chunk + ", read " + readSize + ")";
+            for (boolean strict : new boolean[] {false, true}) {
+                byte[] expected = referenceDecode(encoded, strict);
+                Outcome batches = decode(encoded, chunk, readSize, strict, true);
+                Outcome perChar = decode(encoded, chunk, readSize, strict, false);
+                Assert.assertArrayEquals(context, expected, batches.decoded);
+                Assert.assertArrayEquals(context, expected, perChar.decoded);
+                Assert.assertEquals("warnings of " + context, perChar.warnings, batches.warnings);
+            }
+            Base64InputStream decoder = new Base64InputStream(1536, chunked(encoded, chunk), DecodeMonitor.SILENT, true);
+            IOUtils.copy(decoder, NullOutputStream.INSTANCE);
+            batched += decoder.batchesDecoded;
+        }
+        Assert.assertTrue("only " + batched + " batches", batched > 3000);
+    }
+
+    private static byte[] encodedLines(int size, String separator) {
+        byte[] data = new byte[size];
+        new Random(size).nextBytes(data);
+        return lines(java.util.Base64.getEncoder().encode(data), 76, separator, new Random(0), false);
+    }
+
+    @Test
+    public void aLongBodyShouldBeDecodedByBatchesOfLines() throws Exception {
+        for (String separator : new String[] {"\r\n", "\n"}) {
+            byte[] data = new byte[100000];
+            new Random(100000).nextBytes(data);
+            Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encodedLines(100000, separator)), DecodeMonitor.STRICT, true);
+            Assert.assertArrayEquals(data, readBin(decoder));
+            Assert.assertTrue(decoder.batchesDecoded > 50);
+        }
+    }
+
+    @Test
+    public void aBadCharAfterSomeBatchesShouldBeWarnedAndSkippedAsWithoutBatches() throws Exception {
+        byte[] encoded = encodedLines(30000, "\r\n");
+        encoded[78 * 300 + 10] = '*';
+        byte[] expected = referenceDecode(encoded, false);
+
+        CountingMonitor monitor = new CountingMonitor();
+        Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encoded), monitor, true);
+        Assert.assertArrayEquals(expected, readBin(decoder));
+        Assert.assertTrue(decoder.batchesDecoded > 0);
+        // the '*', then the last group left one sextet short by it
+        Assert.assertEquals(2, monitor.warnings);
+        CountingMonitor perChar = new CountingMonitor();
+        readBin(new Base64InputStream(1536, InputStreams.create(encoded), perChar, false));
+        Assert.assertEquals(perChar.warnings, monitor.warnings);
+
+        try {
+            readBin(new Base64InputStream(1536, InputStreams.create(encoded), DecodeMonitor.STRICT, true));
+            Assert.fail("strict decoding should reject the '*'");
+        } catch (IOException expectedFailure) {
+            // the per-char loop throws on the bad char, as without batches
+        }
+    }
+
+    @Test
+    public void aPadInTheMiddleShouldEndTheStreamAsWithoutBatches() throws Exception {
+        byte[] encoded = encodedLines(30000, "\r\n");
+        encoded[78 * 200 + 74] = '=';
+        encoded[78 * 200 + 75] = '=';
+        byte[] expected = referenceDecode(encoded, false);
+        Assert.assertEquals(200 * 57 + 55, expected.length);
+        Assert.assertArrayEquals(expected, readBin(new Base64InputStream(1536, InputStreams.create(encoded), DecodeMonitor.SILENT, true)));
+    }
+
+    @Test
+    public void aPaddedLastLineOfFullLengthShouldBeDecoded() throws Exception {
+        // 57 * 40 - 1 bytes: the last line is 76 chars long and ends with a pad
+        byte[] data = new byte[57 * 40 - 1];
+        new Random(1).nextBytes(data);
+        byte[] encoded = lines(java.util.Base64.getEncoder().encode(data), 76, "\r\n", new Random(0), false);
+        byte[] withJunk = (new String(encoded, StandardCharsets.US_ASCII) + "\r\nQUJD\r\n").getBytes(StandardCharsets.US_ASCII);
+        Assert.assertArrayEquals(data, readBin(new Base64InputStream(1536, InputStreams.create(withJunk), DecodeMonitor.STRICT, true)));
+    }
+
+    @Test
+    public void readingByteAfterByteShouldDrainTheBatches() throws Exception {
+        byte[] data = new byte[20000];
+        new Random(20000).nextBytes(data);
+        Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encodedLines(20000, "\r\n")), DecodeMonitor.STRICT, true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int b;
+        while ((b = decoder.read()) != -1) {
+            out.write(b);
+        }
+        Assert.assertArrayEquals(data, out.toByteArray());
+        Assert.assertTrue(decoder.batchesDecoded > 0);
+    }
+
+    @Test
+    public void javaVersionShouldReadBothNumberings() {
+        Assert.assertEquals(8, Base64InputStream.javaVersion("1.8"));
+        Assert.assertEquals(9, Base64InputStream.javaVersion("9"));
+        Assert.assertEquals(21, Base64InputStream.javaVersion("21"));
+        Assert.assertEquals(25, Base64InputStream.javaVersion("25.0"));
+        Assert.assertEquals(8, Base64InputStream.javaVersion("unknown"));
+    }
+    @Test
+    public void aShortFirstLineShouldNotPreventBatches() throws Exception {
+        byte[] data = new byte[30000];
+        new Random(3).nextBytes(data);
+        String chars = java.util.Base64.getEncoder().encodeToString(data);
+        String encoded = chars.substring(0, 40) + "\r\n"
+            + new String(lines(chars.substring(40).getBytes(StandardCharsets.US_ASCII), 76, "\r\n", new Random(0), false), StandardCharsets.US_ASCII);
+        Base64InputStream decoder = new Base64InputStream(1536, InputStreams.createAscii(encoded), DecodeMonitor.STRICT, true);
+        Assert.assertArrayEquals(data, readBin(decoder));
+        Assert.assertTrue(decoder.batchesDecoded > 10);
+    }
+
+    @Test
+    public void batchesShouldGoOnAfterALineTheJdkRejects() throws Exception {
+        byte[] encoded = encodedLines(60000, "\r\n");
+        // four bad chars inside the second batch: the quads after them stay aligned on the lines
+        for (int i = 0; i < 4; i++) {
+            encoded[78 * 40 + 20 + i] = '*';
+        }
+        byte[] expected = referenceDecode(encoded, false);
+        Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encoded), DecodeMonitor.SILENT, true);
+        Assert.assertArrayEquals(expected, readBin(decoder));
+        Assert.assertTrue(decoder.batchesDecoded > 20);
+    }
 }
