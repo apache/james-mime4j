@@ -493,4 +493,29 @@ public class MimeBoundaryInputStreamTest {
             Assert.assertEquals(expected, MimeBoundaryInputStream.commonPrefixLength(a, aOff, b, bOff, n));
         }
     }
+
+    // Lines of dashes as long as the delimiter, but followed by '+': the 8-byte compare runs
+    // across buffer refills, with a match cut at the end of the buffer and resumed
+    @Test
+    public void nearBoundaryLinesShouldBeContentWhateverTheBufferAndReadSizes() throws IOException {
+        StringBuilder dashes = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            dashes.append('-');
+        }
+        String boundary = dashes.toString();
+        StringBuilder body = new StringBuilder("first");
+        for (int i = 0; i < 12; i++) {
+            body.append("\r\n--").append(boundary).append(i % 2 == 0 ? "+" : "-x");
+            body.append("\r\n").append(boundary, 0, i * 3);
+        }
+        String text = body + "\r\n--" + boundary + "\r\nnext\r\n--" + boundary + "--\r\n";
+        for (int bufsize = 64; bufsize <= 160; bufsize += 7) {
+            for (int readSize = 1; readSize <= 9; readSize += 2) {
+                BufferedLineReaderInputStream buffer = create(text, bufsize);
+                MimeBoundaryInputStream part = new MimeBoundaryInputStream(buffer, boundary);
+                Assert.assertEquals("bufsize " + bufsize + " read " + readSize, body.toString(), read(part, readSize));
+                Assert.assertFalse(part.isLastPart());
+            }
+        }
+    }
 }

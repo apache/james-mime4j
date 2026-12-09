@@ -317,14 +317,26 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         }
     }
 
+    // Before Java 9, HeapByteBuffer#getLong assembles the long from single byte reads
+    private static final boolean FAST_LONG_READS = !System.getProperty("java.specification.version", "1.8").startsWith("1.");
+
     /**
-     * The number of equal bytes at the start of a[aOff, aOff + n) and b[bOff, bOff + n). A long
-     * stretch, such as a line of dashes against a boundary of dashes, is compared eight bytes at
-     * a time: Arrays#mismatch would do it, but it is Java 9.
+     * The number of equal bytes at the start of a[aOff, aOff + n) and b[bOff, bOff + n). The
+     * first 16 bytes are compared one by one: an ordinary line differs from the delimiter at
+     * once. A longer stretch, such as a line of dashes against a boundary of dashes, is compared
+     * eight bytes at a time where the JDK reads a long at once: Arrays#mismatch would do it, but
+     * it is Java 9.
      */
     static int commonPrefixLength(byte[] a, int aOff, byte[] b, int bOff, int n) {
         int k = 0;
-        if (n >= 16) {
+        int head = Math.min(n, 16);
+        while (k < head && a[aOff + k] == b[bOff + k]) {
+            k++;
+        }
+        if (k < head) {
+            return k;
+        }
+        if (FAST_LONG_READS && n - k >= 8) {
             ByteBuffer x = ByteBuffer.wrap(a).order(ByteOrder.LITTLE_ENDIAN);
             ByteBuffer y = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
             for (; k <= n - 8; k += 8) {
