@@ -89,35 +89,31 @@ public class DecoderUtil {
     }
 
     /**
-     * Decodes a well-formed 'Q' encoded text straight into <code>out</code>: printable US-ASCII
-     * but blanks, '_' for a space, '=' followed by two hex digits. Anything else (blanks, line
-     * breaks, controls, non US-ASCII chars, a malformed or truncated '=') returns false without
-     * writing anything, and is left to the stream decoder, its lenient treatment and its
-     * DecodeMonitor warnings. On the text accepted here, both decode the same bytes.
+     * Decodes a well-formed 'Q' encoded text, text[from, to), straight into <code>out</code>:
+     * printable US-ASCII but blanks, '_' for a space, '=' followed by two hex digits. Anything
+     * else (blanks, line breaks, controls, non US-ASCII chars, a malformed or truncated '=')
+     * returns false with <code>out</code> unchanged, and is left to the stream decoder, its
+     * lenient treatment and its DecodeMonitor warnings. On the text accepted here, both decode
+     * the same bytes. The text is read once: the bytes are written past <code>out.len</code>,
+     * which only moves once the whole text is decoded.
      */
-    private static boolean decodeQInto(String text, ByteSink out) {
-        final int n = text.length();
-        int decodedLen = 0;
-        for (int i = 0; i < n; i++) {
+    private static boolean decodeQInto(String text, int from, int to, ByteSink out) {
+        // Q never decodes to more bytes than it reads
+        out.ensure(to - from);
+        final byte[] buf = out.buf;
+        int j = out.len;
+        for (int i = from; i < to; i++) {
             char c = text.charAt(i);
             if (c == '=') {
-                if (i + 2 >= n || hexValue(text.charAt(i + 1)) < 0 || hexValue(text.charAt(i + 2)) < 0) {
+                int hi;
+                int lo;
+                if (i + 2 >= to || (hi = hexValue(text.charAt(i + 1))) < 0 || (lo = hexValue(text.charAt(i + 2))) < 0) {
                     return false;
                 }
+                buf[j++] = (byte) (hi << 4 | lo);
                 i += 2;
             } else if (c <= ' ' || c >= 0x7F) {
                 return false;
-            }
-            decodedLen++;
-        }
-        out.ensure(decodedLen);
-        final byte[] buf = out.buf;
-        int j = out.len;
-        for (int i = 0; i < n; i++) {
-            char c = text.charAt(i);
-            if (c == '=') {
-                buf[j++] = (byte) ((hexValue(text.charAt(i + 1)) << 4) | hexValue(text.charAt(i + 2)));
-                i += 2;
             } else if (c == '_') {
                 buf[j++] = ' ';
             } else {
@@ -140,53 +136,65 @@ public class DecoderUtil {
     }
 
     /**
-     * Decodes a well-formed 'B' encoded text straight into <code>out</code>: groups of four
-     * base64 chars, the last one possibly ending with "=" or "==". Anything else (a length that
-     * is not a multiple of four, blanks, line breaks, chars out of the alphabet, a misplaced pad)
-     * returns false without writing anything, and is left to the stream decoder. As the stream
-     * decoder, the unused bits of a padded group are ignored.
+     * Decodes a well-formed 'B' encoded text, text[from, to), straight into <code>out</code>:
+     * groups of four base64 chars, the last one possibly ending with "=" or "==". Anything else
+     * (a length that is not a multiple of four, blanks, line breaks, chars out of the alphabet, a
+     * misplaced pad) returns false with <code>out</code> unchanged, and is left to the stream
+     * decoder. As the stream decoder, the unused bits of a padded group are ignored. The text is
+     * read once: the bytes are written past <code>out.len</code>, which only moves once the
+     * whole text is decoded.
      */
-    private static boolean decodeBInto(String text, ByteSink out) {
-        final int n = text.length();
+    private static boolean decodeBInto(String text, int from, int to, ByteSink out) {
+        final int n = to - from;
         if (n == 0 || (n & 3) != 0) {
             return false;
         }
         int pad = 0;
-        if (text.charAt(n - 1) == '=') {
-            pad = text.charAt(n - 2) == '=' ? 2 : 1;
+        if (text.charAt(to - 1) == '=') {
+            pad = text.charAt(to - 2) == '=' ? 2 : 1;
         }
-        for (int i = 0; i < n - pad; i++) {
-            char c = text.charAt(i);
-            if (c >= 128 || BASE64_DECODE[c] < 0) {
-                return false;
-            }
-        }
-        out.ensure(n / 4 * 3 - pad);
+        out.ensure(n / 4 * 3);
         final byte[] buf = out.buf;
         int j = out.len;
-        final int fullEnd = pad == 0 ? n : n - 4;
-        int i = 0;
+        final int fullEnd = pad == 0 ? to : to - 4;
+        int i = from;
         for (; i < fullEnd; i += 4) {
-            int data = BASE64_DECODE[text.charAt(i)] << 18
-                    | BASE64_DECODE[text.charAt(i + 1)] << 12
-                    | BASE64_DECODE[text.charAt(i + 2)] << 6
-                    | BASE64_DECODE[text.charAt(i + 3)];
+            int a = base64Value(text.charAt(i));
+            int b = base64Value(text.charAt(i + 1));
+            int c = base64Value(text.charAt(i + 2));
+            int d = base64Value(text.charAt(i + 3));
+            if ((a | b | c | d) < 0) {
+                return false;
+            }
+            int data = a << 18 | b << 12 | c << 6 | d;
             buf[j++] = (byte) (data >>> 16);
             buf[j++] = (byte) (data >>> 8);
             buf[j++] = (byte) data;
         }
         if (pad == 2) {
-            int data = BASE64_DECODE[text.charAt(i)] << 6 | BASE64_DECODE[text.charAt(i + 1)];
-            buf[j++] = (byte) (data >>> 4);
+            int a = base64Value(text.charAt(i));
+            int b = base64Value(text.charAt(i + 1));
+            if ((a | b) < 0) {
+                return false;
+            }
+            buf[j++] = (byte) ((a << 6 | b) >>> 4);
         } else if (pad == 1) {
-            int data = BASE64_DECODE[text.charAt(i)] << 12
-                    | BASE64_DECODE[text.charAt(i + 1)] << 6
-                    | BASE64_DECODE[text.charAt(i + 2)];
+            int a = base64Value(text.charAt(i));
+            int b = base64Value(text.charAt(i + 1));
+            int c = base64Value(text.charAt(i + 2));
+            if ((a | b | c) < 0) {
+                return false;
+            }
+            int data = a << 12 | b << 6 | c;
             buf[j++] = (byte) (data >>> 10);
             buf[j++] = (byte) (data >>> 2);
         }
         out.len = j;
         return true;
+    }
+
+    private static int base64Value(char c) {
+        return c < 128 ? BASE64_DECODE[c] : -1;
     }
 
     /**
@@ -269,7 +277,7 @@ public class DecoderUtil {
 
     static byte[] decodeByteAryB(String encodedText, DecodeMonitor monitor) throws UnsupportedEncodingException {
         ByteSink sink = new ByteSink();
-        if (decodeBInto(encodedText, sink)) {
+        if (decodeBInto(encodedText, 0, encodedText.length(), sink)) {
             return Arrays.copyOf(sink.buf, sink.len);
         }
         return decodeBase64(encodedText, monitor);
@@ -293,7 +301,7 @@ public class DecoderUtil {
 
     static byte[] decodeByteAryQ(String encodedText, DecodeMonitor monitor) throws UnsupportedEncodingException {
         ByteSink sink = new ByteSink();
-        if (decodeQInto(encodedText, sink)) {
+        if (decodeQInto(encodedText, 0, encodedText.length(), sink)) {
             return Arrays.copyOf(sink.buf, sink.len);
         }
         return decodeQuotedPrintable(replaceUnderscores(encodedText), monitor);
@@ -375,8 +383,8 @@ public class DecoderUtil {
             return body;
         }
 
-        ByteSink out = new ByteSink();
-        StringBuilder sb = new StringBuilder(body.length());
+        ByteSink out = null;
+        StringBuilder sb = null;
         int position = 0;
         String mimeCharset ="";
         // the charset of mimeCharset, resolved once per run of words that share its name
@@ -386,9 +394,6 @@ public class DecoderUtil {
         while (position < body.length()) {
             int startPattern = body.indexOf("=?", position);
             if (startPattern < 0) {
-                if (position == 0) {
-                    return body;
-                }
                 appendStringBuffer(out, sb, charset);
                 sb.append(body, position, body.length());
                 break;
@@ -399,27 +404,39 @@ public class DecoderUtil {
             int encodedTextEnd = body.indexOf("?=", encodingEnd + 1);
 
             if (charsetEnd < 0 || encodingEnd < 0 || encodedTextEnd < 0) {
+                if (position == 0) {
+                    // nothing decoded: the value as it is
+                    return body;
+                }
                 // Invalid pattern. The three searches only move forward with startPattern, so a later
                 // "=?" cannot complete an encoded word either: copy the rest instead of searching again
                 // from each "=?", which is quadratic.
                 appendStringBuffer(out, sb, charset);
                 sb.append(body, position, body.length());
                 break;
-            } else if (encodingEnd == encodedTextEnd) {
+            }
+            if (sb == null) {
+                // allocated once a word is complete: a value with none returns as it is
+                sb = new StringBuilder(body.length());
+                out = new ByteSink();
+            }
+            if (encodingEnd == encodedTextEnd) {
                 appendStringBuffer(out, sb, charset);
                 sb.append(body, position, Math.min(encodedTextEnd + 2, body.length()));
                 position = encodedTextEnd +2;
             } else {
-                String separator = body.substring(position, startPattern);
-                if ((!CharsetUtil.isWhitespace(separator) || position == 0) && !separator.isEmpty()) {
+                if (startPattern > position && (position == 0 || !isWhitespace(body, position, startPattern))) {
                     appendStringBuffer(out, sb, charset);
-                    sb.append(separator);
+                    sb.append(body, position, startPattern);
                 }
-                String mimeCurCharset = body.substring(startPattern + 2, charsetEnd);
-                String curEncoding = body.substring(charsetEnd + 1, encodingEnd);
-                String encodedText = body.substring(encodingEnd + 1, encodedTextEnd);
+                final int charsetStart = startPattern + 2;
+                final boolean sameCharset = charsetEnd - charsetStart == mimeCharset.length()
+                    && body.regionMatches(charsetStart, mimeCharset, 0, mimeCharset.length());
+                String mimeCurCharset = sameCharset ? mimeCharset : body.substring(charsetStart, charsetEnd);
+                String curEncoding = encoding(body, charsetEnd + 1, encodingEnd);
+                final int encodedTextStart = encodingEnd + 1;
 
-                if (!mimeCurCharset.equals(mimeCharset)){
+                if (!sameCharset) {
                     appendStringBuffer(out, sb, charset);
                 }
 
@@ -427,17 +444,17 @@ public class DecoderUtil {
                     appendStringBuffer(out, sb, charset);
                 }
 
-                if (!mimeCurCharset.equals(mimeCharset) || charset == null) {
+                if (!sameCharset || charset == null) {
                     charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
                 }
                 mimeCharset=mimeCurCharset;
                 encoding=curEncoding;
 
-                if (encodedText.isEmpty()) {
+                if (encodedTextStart == encodedTextEnd) {
                     position = encodedTextEnd + 2;
                     continue;
                 }
-                if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, encodedText, monitor, out)) {
+                if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, out)) {
                     // the words decoded before it come first
                     appendStringBuffer(out, sb, charset);
                     sb.append(body, startPattern, encodedTextEnd + 2);
@@ -450,6 +467,37 @@ public class DecoderUtil {
         return sb.toString();
     }
 
+    private static boolean isWhitespace(String s, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (!CharsetUtil.isWhitespace(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The encoding name, body[from, to). The four known names are constants: no substring for
+     * them.
+     */
+    private static String encoding(String body, int from, int to) {
+        if (to - from == 1) {
+            switch (body.charAt(from)) {
+                case 'Q':
+                    return "Q";
+                case 'q':
+                    return "q";
+                case 'B':
+                    return "B";
+                case 'b':
+                    return "b";
+                default:
+                    break;
+            }
+        }
+        return body.substring(from, to);
+    }
+
     // out only holds bytes of words whose charset is the given one: decodeEncodedWords drains it when the name changes
     private static void appendStringBuffer(ByteSink out, StringBuilder sb, Charset charset) {
         if (0 < out.len) {
@@ -457,22 +505,24 @@ public class DecoderUtil {
         }
     }
 
-    // Writes the decoded bytes into out; returns false on error, out left unchanged
+    // Writes the decoded bytes of body[from, to) into out; returns false on error, out left unchanged
     private static boolean tryDecodeEncodedWord(
             final String mimeCharset,
             final Charset charset,
             final String encoding,
-            final String encodedText,
+            final String body,
+            final int from,
+            final int to,
             final DecodeMonitor monitor,
             final ByteSink out) {
         if (charset == null) {
-            monitor(monitor, mimeCharset, encoding, encodedText, "leaving word encoded",
+            monitor(monitor, mimeCharset, encoding, body.substring(from, to), "leaving word encoded",
                     "Mime charser '", mimeCharset, "' doesn't have a corresponding Java charset");
             return false;
         }
 
-        if (encodedText.length() == 0) {
-            monitor(monitor, mimeCharset, encoding, encodedText, "leaving word encoded",
+        if (from == to) {
+            monitor(monitor, mimeCharset, encoding, "", "leaving word encoded",
                     "Missing encoded text in encoded word");
             return false;
         }
@@ -480,22 +530,22 @@ public class DecoderUtil {
         try {
             if (encoding.equalsIgnoreCase("Q")) {
                 // well-formed words skip the stream pipeline; the others keep its lenient treatment
-                if (!decodeQInto(encodedText, out)) {
-                    out.write(decodeQuotedPrintable(replaceUnderscores(encodedText), monitor));
+                if (!decodeQInto(body, from, to, out)) {
+                    out.write(decodeQuotedPrintable(replaceUnderscores(body.substring(from, to)), monitor));
                 }
                 return true;
             } else if (encoding.equalsIgnoreCase("B")) {
-                if (!decodeBInto(encodedText, out)) {
-                    out.write(decodeBase64(encodedText, monitor));
+                if (!decodeBInto(body, from, to, out)) {
+                    out.write(decodeBase64(body.substring(from, to), monitor));
                 }
                 return true;
             } else {
-                monitor(monitor, mimeCharset, encoding, encodedText, "leaving word encoded",
+                monitor(monitor, mimeCharset, encoding, body.substring(from, to), "leaving word encoded",
                         "Warning: Unknown encoding in encoded word");
                 return false;
             }
         } catch (RuntimeException e) {
-            monitor(monitor, mimeCharset, encoding, encodedText, "leaving word encoded",
+            monitor(monitor, mimeCharset, encoding, body.substring(from, to), "leaving word encoded",
                     "Could not decode (", e.getMessage(), ") encoded word");
             return false;
         }
