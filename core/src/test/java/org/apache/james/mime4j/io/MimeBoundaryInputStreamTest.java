@@ -469,4 +469,28 @@ public class MimeBoundaryInputStreamTest {
 
         Assert.assertEquals(-1, part.read(new byte[100]));
     }
+
+    @Test
+    public void commonPrefixLengthShouldMatchAByteByByteCompare() {
+        java.util.Random random = new java.util.Random(42);
+        for (int t = 0; t < 20000; t++) {
+            byte[] a = new byte[random.nextInt(80)];
+            byte[] b = new byte[random.nextInt(80)];
+            // a small alphabet, for long common stretches
+            for (int i = 0; i < a.length; i++) {
+                a[i] = (byte) (random.nextInt(8) == 0 ? random.nextInt(256) : '-');
+            }
+            for (int i = 0; i < b.length; i++) {
+                b[i] = (byte) (random.nextInt(8) == 0 ? random.nextInt(256) : '-');
+            }
+            int aOff = random.nextInt(a.length + 1);
+            int bOff = random.nextInt(b.length + 1);
+            int n = random.nextInt(Math.min(a.length - aOff, b.length - bOff) + 1);
+            int expected = 0;
+            while (expected < n && a[aOff + expected] == b[bOff + expected]) {
+                expected++;
+            }
+            Assert.assertEquals(expected, MimeBoundaryInputStream.commonPrefixLength(a, aOff, b, bOff, n));
+        }
+    }
 }
