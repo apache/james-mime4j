@@ -37,8 +37,6 @@ class TextInputStream extends InputStream {
     // chars copied at once from the text into the window: enough to amortize an encode call,
     // small enough not to weigh on the allocation of each body written
     private static final int WINDOW_SIZE = 256;
-    // chars available() looks at: a bounded cost per call, whatever the length of the text
-    private static final int AVAILABLE_HORIZON = 64 * 1024;
 
     private final CharsetEncoder encoder;
     private final CharSequence text;
@@ -247,20 +245,15 @@ class TextInputStream extends InputStream {
     }
 
     /**
-     * The encoded bytes not read yet, plus one per code point of the next chars not encoded yet,
-     * up to {@link #AVAILABLE_HORIZON} chars: a code point (a char, or a surrogate pair) encodes
-     * to one byte at least, even when it is replaced, so this does not exceed what can be read.
-     * One per char would: an unmappable surrogate pair is replaced by a single byte in US-ASCII.
+     * The encoded bytes not read yet, plus one per two chars not encoded yet, rounded up: a code
+     * point is two chars at most (a surrogate pair) and encodes to one byte at least, even when it
+     * is replaced, so this does not exceed what can be read. One per char would: an unmappable
+     * surrogate pair is replaced by a single byte in US-ASCII. Counting the code points would cost
+     * a scan of the text on each call, and readers call it on each refill.
      */
     @Override
     public int available() throws IOException {
-        int pos = position();
-        int end = (int) Math.min(this.length, (long) pos + AVAILABLE_HORIZON);
-        if (end < this.length && end > pos && Character.isHighSurrogate(this.text.charAt(end - 1))) {
-            // counted alone, the high surrogate of a pair cut by the horizon would add one
-            end--;
-        }
-        long available = (long) this.bbuf.remaining() + Character.codePointCount(this.text, pos, end);
+        long available = (long) this.bbuf.remaining() + ((long) this.length - position() + 1) / 2;
         return (int) Math.min(Integer.MAX_VALUE, available);
     }
 

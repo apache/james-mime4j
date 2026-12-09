@@ -238,9 +238,9 @@ public class TextInputStreamTest {
         }
         String text = sb.toString();
         InputStream in = new TextInputStream(text, Charsets.US_ASCII, 16);
-        Assert.assertEquals(3000, in.available());
+        Assert.assertEquals(1500, in.available());
         Assert.assertEquals(2000, in.skip(2000));
-        Assert.assertEquals(1000, in.available());
+        Assert.assertEquals(500, in.available());
         in.mark(0);
         Assert.assertEquals(text.substring(2000), new String(drain(in), Charsets.US_ASCII));
         in.reset();
@@ -430,6 +430,9 @@ public class TextInputStreamTest {
             int available = in.available();
             Assert.assertTrue(available + " > " + (expected.length - read) + " at " + read,
                 available <= expected.length - read);
+            // a lower bound, but not a useless one: half of what is left at least
+            Assert.assertTrue(available + " < half of " + (expected.length - read) + " at " + read,
+                2 * available >= expected.length - read);
             if (read == 100) {
                 in.mark(0);
             }
@@ -438,25 +441,9 @@ public class TextInputStreamTest {
             }
         }
         in.reset();
-        Assert.assertEquals(expected.length - 100, in.available());
-    }
-
-    @Test
-    public void availableShouldStayALowerBoundPastItsHorizon() throws IOException {
-        StringBuilder sb = new StringBuilder();
-        // a surrogate pair cut by the 64K chars available() looks at
-        for (int i = 0; i < 64 * 1024 - 1; i++) {
-            sb.append('a');
-        }
-        sb.append("\uD83D\uDE00");
-        for (int i = 0; i < 10; i++) {
-            sb.append("\uD83D\uDE00");
-        }
-        String text = sb.toString();
-        InputStream in = new TextInputStream(text, Charsets.US_ASCII, 1024);
         int available = in.available();
-        Assert.assertEquals(64 * 1024 - 1, available);
-        Assert.assertEquals(64 * 1024 - 1 + 11, drain(in).length);
+        Assert.assertTrue(available <= expected.length - 100 && 2 * available >= expected.length - 100);
+        Assert.assertEquals(expected.length - 100, drain(in).length);
     }
 
 }
