@@ -341,4 +341,20 @@ public class DecoderUtilTest {
             return out.toByteArray();
         }
     }
+
+    @Test
+    public void malformedWordsAfterWellFormedOnesShouldNotAlterTheirBytes() {
+        // a malformed word fails the fast decoder after it wrote part of its bytes: those of the
+        // well-formed word before it, of the same charset, must stay as they were
+        Assert.assertEquals("ab", DecoderUtil.decodeEncodedWords("=?us-ascii?q?a?= =?us-ascii?q?b=4?=", DecodeMonitor.SILENT)
+                .substring(0, 2));
+        Assert.assertEquals("\u00e9\u00e9", DecoderUtil.decodeEncodedWords("=?utf-8?b?w6k=?= =?utf-8?b?w6k=?=", DecodeMonitor.SILENT));
+        Assert.assertEquals("\u00e9\u00e9", DecoderUtil.decodeEncodedWords("=?utf-8?b?w6nD?= =?utf-8?b?qQ==?=", DecodeMonitor.SILENT));
+    }
+
+    @Test
+    public void aValueWithNoCompleteWordShouldBeReturnedAsItIs() {
+        String body = "=?x=?y?z subject";
+        Assert.assertSame(body, DecoderUtil.decodeEncodedWords(body, DecodeMonitor.SILENT));
+    }
 }
