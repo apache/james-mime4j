@@ -251,6 +251,16 @@ public class ContentUtil {
         if (byteSequence == null) {
             return null;
         }
+        if (byteSequence instanceof ByteArrayBuffer) {
+            byte[] bytes = ((ByteArrayBuffer) byteSequence).buffer();
+            for (int i = offset; i < offset + length; i++) {
+                if (bytes[i] < 0) {
+                    return decode(charset, byteSequence, offset, length);
+                }
+            }
+            // US-ASCII only: ISO-8859-1 gives the same chars, in a single copy
+            return new String(bytes, offset, length, StandardCharsets.ISO_8859_1);
+        }
 
         StringBuilder buf = new StringBuilder(length);
         for (int i = offset; i < offset + length; i++) {
