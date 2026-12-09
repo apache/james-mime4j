@@ -211,4 +211,28 @@ public class BufferedLineReaderInputStreamTest {
         Assert.assertEquals(-1, in.read());
         Assert.assertEquals(-1, in.readLine(new ByteArrayBuffer(16)));
     }
+
+    @Test
+    public void indexOfShouldFindTheFirstMatchAtAnyOffset() {
+        java.util.Random random = new java.util.Random(42);
+        for (int round = 0; round < 5000; round++) {
+            byte[] buffer = new byte[random.nextInt(80)];
+            for (int i = 0; i < buffer.length; i++) {
+                // few distinct values, including the ones next to the searched byte and 0x80 / 0xFF
+                byte[] values = {'\n', '\n' - 1, '\n' + 1, 'a', (byte) 0x80, (byte) 0xFF, (byte) 0x8A, 0};
+                buffer[i] = random.nextInt(6) == 0 ? values[random.nextInt(values.length)] : (byte) random.nextInt(256);
+            }
+            byte b = random.nextBoolean() ? (byte) '\n' : (byte) random.nextInt(256);
+            int from = buffer.length == 0 ? 0 : random.nextInt(buffer.length + 1);
+            int to = from + random.nextInt(buffer.length - from + 1);
+            int expected = -1;
+            for (int i = from; i < to; i++) {
+                if (buffer[i] == b) {
+                    expected = i;
+                    break;
+                }
+            }
+            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOf(buffer, b, from, to));
+        }
+    }
 }
