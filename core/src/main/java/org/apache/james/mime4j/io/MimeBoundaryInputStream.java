@@ -28,6 +28,8 @@ import org.apache.james.mime4j.util.ContentUtil;
 import org.apache.james.mime4j.util.RecycledByteArrayBuffer;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * Stream that constrains itself to a single MIME body part.
@@ -316,6 +318,30 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
     }
 
     /**
+     * The number of equal bytes at the start of a[aOff, aOff + n) and b[bOff, bOff + n). A long
+     * stretch, such as a line of dashes against a boundary of dashes, is compared eight bytes at
+     * a time: Arrays#mismatch would do it, but it is Java 9.
+     */
+    static int commonPrefixLength(byte[] a, int aOff, byte[] b, int bOff, int n) {
+        int k = 0;
+        if (n >= 16) {
+            ByteBuffer x = ByteBuffer.wrap(a).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer y = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+            for (; k <= n - 8; k += 8) {
+                long diff = x.getLong(aOff + k) ^ y.getLong(bOff + k);
+                if (diff != 0) {
+                    // little endian: the lowest set bit is in the first byte that differs
+                    return k + (Long.numberOfTrailingZeros(diff) >>> 3);
+                }
+            }
+        }
+        while (k < n && a[aOff + k] == b[bOff + k]) {
+            k++;
+        }
+        return k;
+    }
+
+    /**
      * Looks for the delimiter at the line starts of the buffered data, resuming where the
      * previous call stopped. Each byte is compared a bounded number of times, whatever the
      * boundary, so the search is linear in the size of the part.
@@ -342,10 +368,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                 final int m = matched;
                 int cur = searchPos + m;
                 final int n = Math.min(delim.length - m, end - cur);
-                int k = 0;
-                while (k < n && buf[cur + k] == delim[m + k]) {
-                    k++;
-                }
+                int k = commonPrefixLength(buf, cur, delim, m, n);
                 matched = m + k;
                 cur += k;
                 if (matched < boundary.length) {
