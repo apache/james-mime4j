@@ -23,6 +23,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 
+
 /**
  * Performs Quoted-Printable encoding on an underlying stream.
  *
@@ -48,11 +49,19 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
     private static final byte LF = 0x0A;
     private static final byte QUOTED_PRINTABLE_LAST_PLAIN = 0x7E;
     private static final int QUOTED_PRINTABLE_MAX_LINE_LENGTH = 76;
+    // the slot QuotedPrintableInputStream takes its encoded bytes from
+    private static final int RECYCLER_SLOT = 1;
+    // a larger buffer is not taken from the pool nor given back to it: it would stay there
+    private static final int MAX_RECYCLED_SIZE = 8192;
     private static final int QUOTED_PRINTABLE_OCTETS_PER_ESCAPE = 3;
     private static final byte[] HEX_DIGITS = {
         '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
 
+    // From the per-thread pool of QuotedPrintableInputStream, given back on close(): it may be
+    // longer than asked and hold bytes of an earlier stream past outputIndex
     private final byte[] outBuffer;
+    // bytes written to out at once, the size asked for
+    private final int capacity;
     private final boolean binary;
 
     private boolean pendingSpace;
@@ -69,7 +78,13 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
 
     public QuotedPrintableOutputStream(int bufsize, OutputStream out, boolean binary) {
         super(out);
-        this.outBuffer = new byte[bufsize];
+        if (bufsize <= 0) {
+            throw new IllegalArgumentException("Buffer size must be positive: " + bufsize);
+        }
+        this.outBuffer = bufsize <= MAX_RECYCLED_SIZE
+            ? QuotedPrintableInputStream.getBufferRecycler().allocByteBuffer(RECYCLER_SLOT, bufsize)
+            : new byte[bufsize];
+        this.capacity = bufsize;
         this.binary = binary;
         this.pendingSpace = false;
         this.pendingTab = false;
@@ -119,7 +134,7 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
             softBreakIn--;
             atLineStart = false;
             i++;
-            if (o == ob.length) {
+            if (o == capacity) {
                 outputIndex = o;
                 nextSoftBreak = softBreakIn;
                 lineStart = atLineStart;
@@ -257,7 +272,7 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
 
     private void write(byte next) throws IOException {
         outBuffer[outputIndex++] = next;
-        if (outputIndex >= outBuffer.length) {
+        if (outputIndex >= capacity) {
             flushOutput();
         }
     }
@@ -275,11 +290,7 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
     }
 
     void flushOutput() throws IOException {
-        if (outputIndex < outBuffer.length) {
-            out.write(outBuffer, 0, outputIndex);
-        } else {
-            out.write(outBuffer);
-        }
+        out.write(outBuffer, 0, outputIndex);
         outputIndex = 0;
     }
 
@@ -293,11 +304,19 @@ public class QuotedPrintableOutputStream extends FilterOutputStream {
             // do not close the wrapped stream
         } finally {
             closed = true;
+            // the buffer may be another stream's from now on: never write it out again
+            outputIndex = 0;
+            if (outBuffer.length <= MAX_RECYCLED_SIZE) {
+                QuotedPrintableInputStream.getBufferRecycler().releaseByteBuffer(RECYCLER_SLOT, outBuffer);
+            }
         }
     }
 
     @Override
     public void flush() throws IOException {
+        if (closed) {
+            return;
+        }
         flushOutput();
     }
 

@@ -116,7 +116,9 @@ public class BufferRecycler {
         if (buffer == null) {
             return;
         }
-        _byteBuffers[ix].add(buffer);
+        if (ENABLED) {
+            _byteBuffers[ix].add(buffer);
+        }
     }
 
     public void releaseIntBuffer(int[] buffer) {
