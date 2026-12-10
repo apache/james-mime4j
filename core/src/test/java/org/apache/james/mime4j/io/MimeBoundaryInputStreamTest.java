@@ -454,6 +454,25 @@ public class MimeBoundaryInputStreamTest {
     }
 
     @Test
+    public void delimiterAfterLinesWithoutDashShouldBeFoundWhateverTheSourceReadSize() throws IOException {
+        // the lines skipped by the "\n-" scan, then dash lines that are content, CR LF and LF alone
+        String content = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0\r\n"
+            + "MDEyMzQ1Njc4OSsvQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9w\r\n"
+            + "-- not the boundary\nx-\r\n-\r\n\n\r\nYWJj\r\n--boundar";
+        String text = content + "\r\n--boundary\r\nLine 2\r\n--boundary--\r\n";
+
+        for (int chunk = 1; chunk <= text.length(); chunk++) {
+            BufferedLineReaderInputStream buffer = new BufferedLineReaderInputStream(chunked(text, chunk), 4096);
+            MimeBoundaryInputStream part = new MimeBoundaryInputStream(buffer, "boundary");
+            Assert.assertEquals("source read size " + chunk, content, read(part, 3));
+            Assert.assertFalse(part.isLastPart());
+            MimeBoundaryInputStream second = new MimeBoundaryInputStream(buffer, "boundary");
+            Assert.assertEquals("source read size " + chunk, "Line 2", read(second, 3));
+            Assert.assertTrue(second.isLastPart());
+        }
+    }
+
+    @Test
     public void readingAfterTheBufferIsTruncatedShouldEndThePart() throws IOException {
         StringBuilder text = new StringBuilder("Line 1\r\n");
         while (text.length() < 3 * 4096) {
