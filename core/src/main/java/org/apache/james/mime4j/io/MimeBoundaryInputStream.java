@@ -419,9 +419,13 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                 searchAtLineStart = false;
                 matched = 0;
             }
-            int lf = buffer.indexOf((byte) '\n', lfFrom, end - lfFrom);
+            // Every delimiter starts with '-': skip the line starts that do not
+            int lf = BufferedLineReaderInputStream.indexOfLfDash(buffer.buf(), lfFrom, end);
             if (lf == -1) {
                 searchPos = end;
+                // The byte after a final LF is not known yet: test that line start on the next fill
+                searchAtLineStart = !eof && end > lfFrom && buffer.buf()[end - 1] == '\n';
+                matched = 0;
                 return -1;
             }
             searchPos = lf + 1;

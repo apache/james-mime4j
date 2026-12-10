@@ -235,4 +235,27 @@ public class BufferedLineReaderInputStreamTest {
             Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOf(buffer, b, from, to));
         }
     }
+
+    @Test
+    public void indexOfLfDashShouldFindTheFirstLfFollowedByADashAtAnyOffset() {
+        java.util.Random random = new java.util.Random(42);
+        // few distinct values, the two searched ones and their neighbours among them
+        byte[] values = {'\n', '-', '\n' - 1, '\n' + 1, '-' - 1, '-' + 1, (byte) 0x8A, (byte) 0xAD, (byte) 0xFF, 0};
+        for (int round = 0; round < 20000; round++) {
+            byte[] buffer = new byte[random.nextInt(80)];
+            for (int i = 0; i < buffer.length; i++) {
+                buffer[i] = random.nextInt(3) == 0 ? (byte) random.nextInt(256) : values[random.nextInt(values.length)];
+            }
+            int from = buffer.length == 0 ? 0 : random.nextInt(buffer.length + 1);
+            int to = from + random.nextInt(buffer.length - from + 1);
+            int expected = -1;
+            for (int i = from; i < to - 1; i++) {
+                if (buffer[i] == '\n' && buffer[i + 1] == '-') {
+                    expected = i;
+                    break;
+                }
+            }
+            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOfLfDash(buffer, from, to));
+        }
+    }
 }

@@ -371,6 +371,44 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         return -1;
     }
 
+    private static final long SEVEN_BITS = 0x7f7f7f7f7f7f7f7fL;
+    private static final long LF_BYTES = '\n' * LOW_BITS;
+    private static final long DASH_BYTES = '-' * LOW_BITS;
+
+    /**
+     * The 0x80 bits of the zero bytes of x, and no other bit: unlike the test of
+     * {@link #indexOf(byte[], byte, int, int)}, a byte after a zero byte is not flagged.
+     */
+    private static long zeroBytes(long x) {
+        return ~(((x & SEVEN_BITS) + SEVEN_BITS) | x | SEVEN_BITS);
+    }
+
+    /**
+     * The index of the first LF of buffer[from, to - 1) followed by '-', or -1: the line starts
+     * that may begin a MIME delimiter. Eight positions are tested per turn where the JDK reads a
+     * long at once (Java 9 and later): the LFs of the word at i and the dashes of the word at
+     * i + 1 become zero bytes, and a position holding both is a match.
+     */
+    static int indexOfLfDash(byte[] buffer, int from, int to) {
+        int i = from;
+        if (FAST_LONG_READS && to - from >= 17) {
+            final ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
+            for (; i <= to - 9; i += 8) {
+                long t = zeroBytes(bb.getLong(i) ^ LF_BYTES) & zeroBytes(bb.getLong(i + 1) ^ DASH_BYTES);
+                if (t != 0) {
+                    // little endian: the lowest set bit is in the first match
+                    return i + (Long.numberOfTrailingZeros(t) >>> 3);
+                }
+            }
+        }
+        for (; i < to - 1; i++) {
+            if (buffer[i] == '\n' && buffer[i + 1] == '-') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public int indexOf(byte b) {
         return indexOf(b, this.bufpos, bufferLen());
     }
