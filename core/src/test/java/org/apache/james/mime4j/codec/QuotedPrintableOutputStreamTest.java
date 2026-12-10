@@ -190,4 +190,93 @@ public class QuotedPrintableOutputStreamTest {
         qp.close();
         return out.toByteArray();
     }
+
+    @Test
+    public void aRecycledBufferShouldNotLeakTheBytesOfAnEarlierStream() throws IOException {
+        byte[] first = new byte[5000];
+        java.util.Arrays.fill(first, (byte) 'a');
+        ByteArrayOutputStream ignored = new ByteArrayOutputStream();
+        QuotedPrintableOutputStream encoder = new QuotedPrintableOutputStream(ignored, false);
+        encoder.write(first);
+        encoder.close();
+
+        // the buffer of the first stream, given back, is taken again here
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        encoder = new QuotedPrintableOutputStream(bos, false);
+        encoder.write("Hello=".getBytes("US-ASCII"));
+        encoder.flush();
+        Assert.assertEquals("Hello=3D", new String(bos.toByteArray(), "US-ASCII"));
+        encoder.close();
+        Assert.assertEquals("Hello=3D", new String(bos.toByteArray(), "US-ASCII"));
+    }
+
+    @Test
+    public void writesToTheWrappedStreamShouldNotExceedTheBufferSize() throws IOException {
+        final java.util.List<Integer> writes = new java.util.ArrayList<>();
+        java.io.OutputStream out = new java.io.OutputStream() {
+            @Override
+            public void write(int b) {
+                writes.add(1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                writes.add(len);
+            }
+        };
+        QuotedPrintableOutputStream encoder = new QuotedPrintableOutputStream(100, out, false);
+        byte[] body = new byte[1000];
+        java.util.Arrays.fill(body, (byte) 'a');
+        encoder.write(body);
+        encoder.close();
+        for (int len : writes) {
+            Assert.assertTrue("write of " + len + " bytes", len <= 100);
+        }
+    }
+
+    @Test
+    public void twoStreamsOpenAtOnceShouldNotShareTheirBuffer() throws IOException {
+        ByteArrayOutputStream bos1 = new ByteArrayOutputStream();
+        ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
+        QuotedPrintableOutputStream encoder1 = new QuotedPrintableOutputStream(bos1, false);
+        QuotedPrintableOutputStream encoder2 = new QuotedPrintableOutputStream(bos2, false);
+        encoder1.write("first".getBytes("US-ASCII"));
+        encoder2.write("second".getBytes("US-ASCII"));
+        encoder1.close();
+        encoder2.close();
+        Assert.assertEquals("first", new String(bos1.toByteArray(), "US-ASCII"));
+        Assert.assertEquals("second", new String(bos2.toByteArray(), "US-ASCII"));
+    }
+
+    @Test
+    public void flushAfterAFailedCloseShouldNotWriteTheReleasedBuffer() throws IOException {
+        final ByteArrayOutputStream written = new ByteArrayOutputStream();
+        java.io.OutputStream failing = new java.io.OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                throw new IOException("broken");
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                if (len > 0) {
+                    throw new IOException("broken");
+                }
+            }
+        };
+        QuotedPrintableOutputStream encoder = new QuotedPrintableOutputStream(failing, false);
+        encoder.write("pending".getBytes("US-ASCII"));
+        try {
+            encoder.close();
+            fail("close should fail");
+        } catch (IOException expected) {
+            // the buffer went back to the pool all the same
+        }
+        // takes the released buffer and fills it
+        QuotedPrintableOutputStream other = new QuotedPrintableOutputStream(written, false);
+        other.write("secret".getBytes("US-ASCII"));
+        encoder.flush();
+        other.close();
+        Assert.assertEquals("secret", new String(written.toByteArray(), "US-ASCII"));
+    }
 }
