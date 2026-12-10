@@ -244,7 +244,8 @@ public final class MimeUtil {
         if (usedCharacters + length <= maxCharacters)
             return s;
 
-        StringBuilder sb = new StringBuilder();
+        // created at the first line break inserted: without one, the result is s
+        StringBuilder sb = null;
 
         // Never break before trailing whitespace nor after a whitespace only line:
         // that would write a line made only of whitespace (or start with a line break)
@@ -264,7 +265,10 @@ public final class MimeUtil {
         boolean runEndsWithFold = false;
         while (true) {
             if (wspIdx == length) {
-                sb.append(s.substring(Math.max(0, lastLineBreak)));
+                if (sb == null) {
+                    return s;
+                }
+                sb.append(s, Math.max(0, lastLineBreak), length);
                 return sb.toString();
             }
 
@@ -281,6 +285,10 @@ public final class MimeUtil {
                 lineHasText = false;
             } else if (nextWspIdx - lineStart > maxCharacters && lineHasText && wspIdx < lastNonWspIdx
                     && !runEndsWithFold) {
+                if (sb == null) {
+                    // room for the line breaks inserted, one per maxCharacters characters at most, within reason
+                    sb = new StringBuilder(length + Math.min(3 * (length / Math.max(1, maxCharacters) + 1), 1024));
+                }
                 sb.append(s, Math.max(0, lastLineBreak), wspIdx);
                 sb.append("\r\n");
                 lastLineBreak = wspIdx;

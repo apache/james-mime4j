@@ -128,13 +128,15 @@ public final class RawField implements Field {
      */
     public ByteSequence getSafeRaw() {
         if (raw == null) {
-            StringBuilder buf = new StringBuilder();
-            buf.append(getName());
-            buf.append(": ");
+            String name = getName();
             String body = getBody();
+            StringBuilder buf = new StringBuilder(name.length() + 2 + (body == null ? 0 : body.length()));
+            buf.append(name);
+            buf.append(": ");
             if (body != null) {
                 buf.append(body);
             }
+            // a String: ContentUtil.encode has its fast path for it, the JDK UTF-8 encoder
             return ContentUtil.encode(MimeUtil.fold(buf.toString(), 0));
         }
         return raw;
