@@ -63,6 +63,9 @@ public class LenientAddressParser implements AddressParser {
     private static final BitSet ADDRESS_STOP           = RawFieldParser.Delimiters.of(COLON, AT, OPENING_BRACKET);
     private static final BitSet BRACKETED_ROUTE_STOP   = union(ROUTE_STOP, CLOSING_BRACKET_ONLY);
     private static final BitSet ADDRESS_IN_LIST_STOP   = union(ADDRESS_STOP, COMMA_ONLY);
+    // The mailboxes of a group: the delimiters every group passes to parseMailboxes, built once
+    private static final BitSet GROUP_MAILBOX_DELIMITERS = union(COMMA_ONLY, SEMICOLON_ONLY);
+    private static final BitSet GROUP_MAILBOX_STOP       = union(MAILBOX_STOP, GROUP_MAILBOX_DELIMITERS);
 
     /** The RFC 5322 specials but ".", which a plain (dot-atom) local part does not hold. */
     private static final String ADDRESS_SPECIALS       = "()<>[]:;@\\,\"";
@@ -118,7 +121,10 @@ public class LenientAddressParser implements AddressParser {
 
     private String parseDomain(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final UnclosedLiterals unclosed) {
-        StringBuilder dst = new StringBuilder(initialCapacity(cursor));
+        // The common domain is one run: it is kept as a String, read from the bytes in one copy,
+        // and a builder is created only when a second piece comes
+        String first = null;
+        StringBuilder dst = null;
         while (!cursor.atEnd()) {
             char current = (char) (buf.byteAt(cursor.getPos()) & 0xff);
             if (delimiters != null && delimiters.get(current)) {
@@ -127,14 +133,25 @@ public class LenientAddressParser implements AddressParser {
                 this.parser.skipWhiteSpace(buf, cursor);
             } else if (current == '(') {
                 this.parser.skipComment(buf, cursor);
-            } else if (current == '[' && !unclosed.isUnclosed(cursor.getPos())
-                    && copyDomainLiteral(buf, cursor, dst, unclosed)) {
-                continue;
             } else {
-                this.parser.copyContent(buf, cursor, delimiters, dst);
+                String literal = current == '[' && !unclosed.isUnclosed(cursor.getPos())
+                    ? copyDomainLiteral(buf, cursor, unclosed)
+                    : null;
+                if (first == null) {
+                    first = literal != null ? literal : this.parser.readContent(buf, cursor, delimiters);
+                } else {
+                    if (dst == null) {
+                        dst = builderOf(first, cursor);
+                    }
+                    if (literal != null) {
+                        dst.append(literal);
+                    } else {
+                        this.parser.copyContent(buf, cursor, delimiters, dst);
+                    }
+                }
             }
         }
-        return dst.toString();
+        return joined(first, dst);
     }
 
     /**
@@ -143,13 +160,13 @@ public class LenientAddressParser implements AddressParser {
      * as for the strict parser: its backslash is dropped, and an escaped ']' does not close the
      * literal. A line break after a backslash is unfolded, the quoted pair applying to the character
      * after it. The delimiters of the caller (",", ";", "&gt;") are dtext too: a literal
-     * "[x,y]" is one domain, as for the strict parser. Returns true once copied. When no ']' comes
-     * before another unescaped '[', which cannot be in a literal, copies nothing, records in
+     * "[x,y]" is one domain, as for the strict parser. Returns the literal once read. When no ']'
+     * comes before another unescaped '[', which cannot be in a literal, reads nothing, records in
      * <code>unclosed</code> the index where the search stopped (that '[', or the upper bound) and
-     * returns false: the domain is then copied up to the next delimiter.
+     * returns null: the domain is then copied up to the next delimiter.
      */
-    private boolean copyDomainLiteral(final ByteSequence buf, final ParserCursor cursor, final StringBuilder dst,
-                                      final UnclosedLiterals unclosed) {
+    private String copyDomainLiteral(final ByteSequence buf, final ParserCursor cursor,
+                                     final UnclosedLiterals unclosed) {
         int from = cursor.getPos();
         int to = cursor.getUpperBound();
         for (int i = from + 1; i < to; i++) {
@@ -171,18 +188,17 @@ public class LenientAddressParser implements AddressParser {
                         literal.append(b);
                     }
                 }
-                // UTF-8, as the other parts of the header
-                dst.append(ContentUtil.decode(StandardCharsets.UTF_8, literal));
                 cursor.updatePos(i + 1);
-                return true;
+                // UTF-8, as the other parts of the header
+                return ContentUtil.decode(StandardCharsets.UTF_8, literal);
             }
             if (current == '[') {
                 unclosed.unclosedUntil(i);
-                return false;
+                return null;
             }
         }
         unclosed.unclosedUntil(to);
-        return false;
+        return null;
     }
 
     /** Returns the index of the first byte from <code>from</code> that is not CR or LF, at most <code>to</code>. */
@@ -348,7 +364,9 @@ public class LenientAddressParser implements AddressParser {
     }
 
     private String parseLocalPart(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
-        StringBuilder dst = new StringBuilder(initialCapacity(cursor));
+        // As in parseDomain: a builder only to join a second piece to the first
+        String first = null;
+        StringBuilder dst = null;
         boolean whitespace = false;
         while (!cursor.atEnd()) {
             char current = (char) (buf.byteAt(cursor.getPos()) & 0xff);
@@ -359,7 +377,16 @@ public class LenientAddressParser implements AddressParser {
                 whitespace = true;
             } else if (current == '(') {
                 this.parser.skipComment(buf, cursor);
+            } else if (first == null) {
+                // RFC 2047 section 5: no encoded word in an addr-spec
+                first = current == '\"'
+                    ? this.parser.readQuotedContent(buf, cursor, false)
+                    : this.parser.readUnquotedContent(buf, cursor, delimiters);
+                whitespace = false;
             } else {
+                if (dst == null) {
+                    dst = builderOf(first, cursor);
+                }
                 if (whitespace && dst.length() > 0 && current != '.' && dst.charAt(dst.length() - 1) != '.') {
                     dst.append(' ');
                 }
@@ -372,7 +399,7 @@ public class LenientAddressParser implements AddressParser {
                 whitespace = false;
             }
         }
-        return dst.toString();
+        return joined(first, dst);
     }
 
     /**
@@ -468,8 +495,15 @@ public class LenientAddressParser implements AddressParser {
 
     private List<Mailbox> parseMailboxes(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final UnclosedLiterals unclosed) {
-        BitSet bitset = union(COMMA_ONLY, delimiters);
-        BitSet mailboxStop = union(MAILBOX_STOP, bitset);
+        BitSet bitset;
+        BitSet mailboxStop;
+        if (delimiters == SEMICOLON_ONLY) {
+            bitset = GROUP_MAILBOX_DELIMITERS;
+            mailboxStop = GROUP_MAILBOX_STOP;
+        } else {
+            bitset = union(COMMA_ONLY, delimiters);
+            mailboxStop = union(MAILBOX_STOP, bitset);
+        }
         List<Mailbox> mboxes = new ArrayList<Mailbox>();
         while (!cursor.atEnd()) {
             int pos = cursor.getPos();
@@ -588,6 +622,22 @@ public class LenientAddressParser implements AddressParser {
      */
     private static int initialCapacity(final ParserCursor cursor) {
         return Math.max(16, Math.min(64, cursor.getUpperBound() - cursor.getPos()));
+    }
+
+    /**
+     * A builder holding the first piece of a domain or a local part, to which more pieces are joined.
+     */
+    private static StringBuilder builderOf(final String first, final ParserCursor cursor) {
+        // The capacity the builder had before it was created lazily, unless the first piece is
+        // longer: a long token grows through the same sizes, no larger arrays
+        return new StringBuilder(Math.max(initialCapacity(cursor), first.length() + 16)).append(first);
+    }
+
+    private static String joined(final String first, final StringBuilder dst) {
+        if (dst != null) {
+            return dst.toString();
+        }
+        return first != null ? first : "";
     }
 
 }

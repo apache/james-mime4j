@@ -58,17 +58,34 @@ public class DefaultFieldBuilder implements FieldBuilder {
         }
     }
 
-    private final RecycledByteArrayBuffer buf;
+    private static final int BUFFER_CAPACITY = 4096;
+
+    private RecycledByteArrayBuffer buf;
+    // The recycler buf came from: that of the thread that took it
+    private BufferRecycler recycler;
+    private boolean released;
     private final int maxlen;
     private int measuredLength;
 
     public DefaultFieldBuilder(int maxlen) {
-        this.buf = new RecycledByteArrayBuffer(getBufferRecycler(), 4096);
+        takeBuffer();
         this.maxlen = maxlen;
     }
 
+    private void takeBuffer() {
+        this.recycler = getBufferRecycler();
+        this.buf = new RecycledByteArrayBuffer(this.recycler, BUFFER_CAPACITY);
+    }
+
     public void reset() {
-        this.buf.clear();
+        if (this.released) {
+            // Released at the end of a parse, which a new one follows: take a buffer from the
+            // recycler again, rather than growing the released one as plain arrays
+            takeBuffer();
+            this.released = false;
+        } else {
+            this.buf.clear();
+        }
         this.measuredLength = 0;
     }
 
@@ -118,8 +135,20 @@ public class DefaultFieldBuilder implements FieldBuilder {
         return this.buf;
     }
 
+    /**
+     * Gives the buffer back to the recycler: it is called once a parse is over, at the end of the
+     * stream or on stop. It may be called more than once, and the next {@link #reset()} takes a
+     * buffer again. The recycler belongs to the thread the buffer was taken on and is not thread
+     * safe: on another thread, such as a parse handed to an executor, the buffer is dropped.
+     */
     public void release() {
-        this.buf.release();
+        this.released = true;
+        SoftReference<BufferRecycler> ref = _recyclerRef.get();
+        if (ref != null && ref.get() == this.recycler) {
+            this.buf.release();
+        } else {
+            this.buf.discard();
+        }
     }
 
 }

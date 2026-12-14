@@ -691,4 +691,89 @@ public class RawFieldParserTest {
         Assert.assertFalse(delimiters.get(','));
         Assert.assertSame(delimiters, RawFieldParser.Delimiters.of(delimiters));
     }
+
+    @Test
+    public void readMethodsShouldReturnWhatTheCopyMethodsAppend() {
+        RawFieldParser rawParser = new RawFieldParser();
+        BitSet delimiters = RawFieldParser.Delimiters.of(';', ',');
+        String[] inputs = {"john", "example.com;x", "a\r\n b", "ab\r\ncd e", "caf\u00e9 x",
+            "a-very-long-plain-ascii-run-of-text,x", "\"quoted\"", "\"=?UTF-8?Q?caf=C3=A9?=\"",
+            "\"a\\\"b\"", "\"un\r\n terminated", "\"caf\u00e9\"", "\"\"", "\"x\\y\""};
+        for (String input : inputs) {
+            ByteSequence raw = ContentUtil.encode(StandardCharsets.UTF_8, input);
+            for (int variant = 0; variant < 3; variant++) {
+                ParserCursor readCursor = new ParserCursor(0, raw.length());
+                ParserCursor copyCursor = new ParserCursor(0, raw.length());
+                StringBuilder dst = new StringBuilder("prefix");
+                String read;
+                if (variant == 0) {
+                    read = rawParser.readContent(raw, readCursor, delimiters);
+                    rawParser.copyContent(raw, copyCursor, delimiters, dst);
+                } else if (variant == 1) {
+                    read = rawParser.readUnquotedContent(raw, readCursor, delimiters);
+                    rawParser.copyUnquotedContent(raw, copyCursor, delimiters, dst);
+                } else {
+                    read = rawParser.readQuotedContent(raw, readCursor, true);
+                    rawParser.copyQuotedContent(raw, copyCursor, dst, true);
+                }
+                Assert.assertEquals(input + " / " + variant, dst.toString(), "prefix" + read);
+                Assert.assertEquals(input + " / " + variant, copyCursor.getPos(), readCursor.getPos());
+            }
+        }
+    }
+
+    @Test
+    public void parseValueShouldJoinTheWordsOfAValue() {
+        RawFieldParser rawParser = new RawFieldParser();
+        String[][] cases = {
+            {"john", "john"},
+            {"  john  ;", "john"},
+            {"john (comment) doe;", "john doe"},
+            {"\"John Doe\" jr", "John Doe jr"},
+            {"jo\r\nhn", "john"},
+            {"a\r\n b", "a b"},
+            {"\"\" x", "x"},
+            {"=?UTF-8?Q?caf=C3=A9?= \"x\"", "=?UTF-8?Q?caf=C3=A9?= x"},
+            {";", ""},
+            {"", ""},
+        };
+        for (String[] c : cases) {
+            ByteSequence raw = ContentUtil.encode(c[0]);
+            Assert.assertEquals(c[0], c[1],
+                rawParser.parseValue(raw, new ParserCursor(0, raw.length()), RawFieldParser.Delimiters.of(';')));
+        }
+    }
+
+    @Test
+    public void parseFieldShouldShareTheNamesOfCommonFieldsAndKeepTheirSpelling() throws Exception {
+        RawField first = parser.parseField(ContentUtil.encode("Content-Type: text/plain"));
+        RawField second = parser.parseField(ContentUtil.encode("Content-Type: text/html"));
+        Assert.assertEquals("Content-Type", first.getName());
+        Assert.assertSame(first.getName(), second.getName());
+        Assert.assertEquals("content-type", first.getNameLowerCase());
+        Assert.assertSame(first.getNameLowerCase(), second.getNameLowerCase());
+        Assert.assertEquals("text/html", second.getBody());
+
+        // obs-optional whitespace around the name
+        RawField spaced = parser.parseField(ContentUtil.encode(" Subject \t: hello"));
+        Assert.assertEquals("Subject", spaced.getName());
+        Assert.assertEquals("subject", spaced.getNameLowerCase());
+
+        // other spellings and other names keep their bytes
+        String[][] cases = {
+            {"content-type: x", "content-type", "content-type"},
+            {"SUBJECT: x", "SUBJECT", "subject"},
+            {"From-X: x", "From-X", "from-x"},
+            {"Fro: x", "Fro", "fro"},
+            {"X-Caf\u00e9: x", "X-Caf\u00e9", "x-caf\u00e9"},
+            {"A-Very-Long-Field-Name-Longer-Than-Any-Known-One: x",
+                "A-Very-Long-Field-Name-Longer-Than-Any-Known-One", "a-very-long-field-name-longer-than-any-known-one"},
+        };
+        for (String[] c : cases) {
+            RawField field = parser.parseField(ContentUtil.encode(StandardCharsets.UTF_8, c[0]));
+            Assert.assertEquals(c[0], c[1], field.getName());
+            Assert.assertEquals(c[0], c[2], field.getNameLowerCase());
+            Assert.assertEquals(c[0], "x", field.getBody());
+        }
+    }
 }

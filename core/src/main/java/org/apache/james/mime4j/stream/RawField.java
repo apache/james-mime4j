@@ -46,12 +46,22 @@ public final class RawField implements Field {
     private String nameLowerCase;
 
     RawField(ByteSequence raw, int delimiterIdx, String name, String body) {
+        this(raw, delimiterIdx, name, null, body);
+    }
+
+    /**
+     * @param nameLowerCase the name in lower case, when the caller already holds it (a shared
+     *   constant), otherwise <code>null</code>: computed on the first call to
+     *   {@link #getNameLowerCase()}
+     */
+    RawField(ByteSequence raw, int delimiterIdx, String name, String nameLowerCase, String body) {
         if (name == null) {
             throw new IllegalArgumentException("Field may not be null");
         }
         this.raw = raw;
         this.delimiterIdx = delimiterIdx;
         this.name = name.trim();
+        this.nameLowerCase = nameLowerCase;
         this.body = body;
     }
 

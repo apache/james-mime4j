@@ -153,4 +153,35 @@ public class DefaultFieldBuilderTest extends TestCase {
             }
         }
     }
+
+    public void testReleaseShouldGiveTheBufferBackAndResetShouldTakeOneAgain() throws Exception {
+        DefaultFieldBuilder builder = new DefaultFieldBuilder(0);
+        byte[] array = builder.getRaw().buffer();
+        builder.release();
+        assertEquals(0, builder.getRaw().capacity());
+
+        // the next builder of this thread is handed the released array
+        DefaultFieldBuilder next = new DefaultFieldBuilder(0);
+        assertSame(array, next.getRaw().buffer());
+
+        // the released builder takes a recycled buffer again before reading a field
+        builder.reset();
+        assertTrue(builder.getRaw().capacity() >= 4000);
+        builder.append(line("raw: stuff\r\n"));
+        assertEquals("stuff", builder.build().getBody());
+        assertNotSame(array, builder.getRaw().buffer());
+    }
+
+    public void testReleaseOnAnotherThreadShouldNotTouchTheRecyclerOfTheBuilderThread() throws Exception {
+        final DefaultFieldBuilder builder = new DefaultFieldBuilder(0);
+        byte[] array = builder.getRaw().buffer();
+        Thread other = new Thread(builder::release);
+        other.start();
+        other.join();
+        assertEquals(0, builder.getRaw().capacity());
+
+        // dropped, not given to the recycler of this thread from the other one
+        DefaultFieldBuilder next = new DefaultFieldBuilder(0);
+        assertNotSame(array, next.getRaw().buffer());
+    }
 }

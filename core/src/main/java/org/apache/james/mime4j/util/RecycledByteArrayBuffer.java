@@ -201,4 +201,16 @@ public final class RecycledByteArrayBuffer implements ByteSequence {
         }
     }
 
+    /**
+     * Like {@link #release()}, but the array is not given back to the recycler: for a buffer
+     * released on another thread than the one of its recycler, which is not thread safe.
+     */
+    public void discard() {
+        if (!released) {
+            released = true;
+            this.buffer = EMPTY;
+            this.len = 0;
+        }
+    }
+
 }

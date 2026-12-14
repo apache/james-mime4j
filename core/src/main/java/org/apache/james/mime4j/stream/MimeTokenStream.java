@@ -436,6 +436,14 @@ public class MimeTokenStream {
                 currentStateMachine.setRecursionMode(recursionMode);
             }
         }
+        // The parse is over: no field is being built, and every RawField holds its own copy.
+        // Give the header buffer back to the recycler, as stop() does, so that a parse that is
+        // never stopped does not allocate a new one. Only for the default builder: the contract
+        // of FieldBuilder.release() is a call on stop(), and a custom builder may not survive
+        // another parse after it
+        if (fieldBuilder instanceof DefaultFieldBuilder) {
+            fieldBuilder.release();
+        }
         state = EntityState.T_END_OF_STREAM;
         return state;
     }

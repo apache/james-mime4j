@@ -384,7 +384,7 @@ public class DecoderUtil {
         }
 
         ByteSink out = null;
-        StringBuilder sb = null;
+        Decoded result = null;
         int position = 0;
         String mimeCharset ="";
         // the charset of mimeCharset, resolved once per run of words that share its name
@@ -394,8 +394,8 @@ public class DecoderUtil {
         while (position < body.length()) {
             int startPattern = body.indexOf("=?", position);
             if (startPattern < 0) {
-                appendStringBuffer(out, sb, charset);
-                sb.append(body, position, body.length());
+                result.drain(out, charset);
+                result.append(body, position, body.length());
                 break;
             }
 
@@ -411,23 +411,23 @@ public class DecoderUtil {
                 // Invalid pattern. The three searches only move forward with startPattern, so a later
                 // "=?" cannot complete an encoded word either: copy the rest instead of searching again
                 // from each "=?", which is quadratic.
-                appendStringBuffer(out, sb, charset);
-                sb.append(body, position, body.length());
+                result.drain(out, charset);
+                result.append(body, position, body.length());
                 break;
             }
-            if (sb == null) {
+            if (result == null) {
                 // allocated once a word is complete: a value with none returns as it is
-                sb = new StringBuilder(body.length());
+                result = new Decoded(body.length());
                 out = new ByteSink();
             }
             if (encodingEnd == encodedTextEnd) {
-                appendStringBuffer(out, sb, charset);
-                sb.append(body, position, Math.min(encodedTextEnd + 2, body.length()));
+                result.drain(out, charset);
+                result.append(body, position, Math.min(encodedTextEnd + 2, body.length()));
                 position = encodedTextEnd +2;
             } else {
                 if (startPattern > position && (position == 0 || !isWhitespace(body, position, startPattern))) {
-                    appendStringBuffer(out, sb, charset);
-                    sb.append(body, position, startPattern);
+                    result.drain(out, charset);
+                    result.append(body, position, startPattern);
                 }
                 final int charsetStart = startPattern + 2;
                 final boolean sameCharset = charsetEnd - charsetStart == mimeCharset.length()
@@ -437,11 +437,11 @@ public class DecoderUtil {
                 final int encodedTextStart = encodingEnd + 1;
 
                 if (!sameCharset) {
-                    appendStringBuffer(out, sb, charset);
+                    result.drain(out, charset);
                 }
 
                 if (!encoding.isEmpty() && !curEncoding.equals(encoding)){
-                    appendStringBuffer(out, sb, charset);
+                    result.drain(out, charset);
                 }
 
                 if (!sameCharset || charset == null) {
@@ -456,15 +456,15 @@ public class DecoderUtil {
                 }
                 if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, out)) {
                     // the words decoded before it come first
-                    appendStringBuffer(out, sb, charset);
-                    sb.append(body, startPattern, encodedTextEnd + 2);
+                    result.drain(out, charset);
+                    result.append(body, startPattern, encodedTextEnd + 2);
                 }
                 position = encodedTextEnd + 2;
             }
         }
-        appendStringBuffer(out, sb, charset);
+        result.drain(out, charset);
 
-        return sb.toString();
+        return result.toString();
     }
 
     private static boolean isWhitespace(String s, int from, int to) {
@@ -498,10 +498,56 @@ public class DecoderUtil {
         return body.substring(from, to);
     }
 
-    // out only holds bytes of words whose charset is the given one: decodeEncodedWords drains it when the name changes
-    private static void appendStringBuffer(ByteSink out, StringBuilder sb, Charset charset) {
-        if (0 < out.len) {
-            sb.append(out.drainToString(charset));
+    /**
+     * The decoded value. A value that is one run of words of one charset, the common encoded
+     * Subject or display name, is drained once and nothing else is appended: it is kept as that
+     * String, with no builder to copy it into and out of. A builder is created on the first other
+     * append.
+     */
+    private static final class Decoded {
+        private final int capacity;
+        private String single;
+        private StringBuilder sb;
+
+        Decoded(int capacity) {
+            this.capacity = capacity;
+        }
+
+        // out only holds bytes of words whose charset is the given one: decodeEncodedWords drains it when the name changes
+        void drain(ByteSink out, Charset charset) {
+            if (0 < out.len) {
+                String text = out.drainToString(charset);
+                if (sb == null && single == null) {
+                    single = text;
+                } else {
+                    builder().append(text);
+                }
+            }
+        }
+
+        void append(String body, int from, int to) {
+            if (from < to) {
+                builder().append(body, from, to);
+            }
+        }
+
+        private StringBuilder builder() {
+            if (sb == null) {
+                sb = new StringBuilder(single == null ? capacity : Math.max(capacity, single.length() + 16));
+                if (single != null) {
+                    sb.append(single);
+                    single = null;
+                }
+            }
+            return sb;
+        }
+
+        @Override
+        public String toString() {
+            if (sb != null) {
+                return sb.toString();
+            }
+            return single != null ? single : "";
         }
     }
 

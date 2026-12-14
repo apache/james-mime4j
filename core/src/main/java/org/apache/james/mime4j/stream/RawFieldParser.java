@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.codec.DecodeMonitor;
@@ -206,6 +207,85 @@ public class RawFieldParser {
     public static final RawFieldParser DEFAULT = new RawFieldParser();
 
     /**
+     * The names of the common header fields, spelled as most mails spell them. A field name of
+     * exactly these bytes, case included, is given these shared Strings and their shared lower
+     * case form, whose hashes are computed once: no String is built per field, and the lookups
+     * by lower case name do not hash a new String. Any other name or spelling is decoded as before.
+     */
+    private static final String[] KNOWN_FIELD_NAMES = {
+        "Received", "X-Received", "Return-Path", "Delivered-To", "Received-SPF",
+        "DKIM-Signature", "X-Google-DKIM-Signature", "ARC-Seal", "ARC-Message-Signature",
+        "ARC-Authentication-Results", "Authentication-Results",
+        "From", "Sender", "To", "Cc", "Bcc", "Reply-To", "Subject", "Date",
+        "Message-ID", "Message-Id", "In-Reply-To", "References",
+        "MIME-Version", "Mime-Version", "Content-Type", "Content-Transfer-Encoding",
+        "Content-Disposition", "Content-ID", "Content-Id", "Content-Description",
+        "Content-Language", "Content-Location",
+        "List-Unsubscribe", "List-Unsubscribe-Post", "List-Id", "Precedence", "Auto-Submitted",
+        "User-Agent", "X-Mailer", "X-Priority", "Importance", "Organization",
+        "Thread-Topic", "Thread-Index", "Accept-Language", "Feedback-ID",
+    };
+
+    private static final class KnownFieldName {
+        final byte[] bytes;
+        final String name;
+        final String lowerCase;
+
+        KnownFieldName(final String name) {
+            this.bytes = name.getBytes(StandardCharsets.US_ASCII);
+            this.name = name;
+            this.lowerCase = name.toLowerCase(Locale.US);
+            // computed once, kept by the String
+            name.hashCode();
+            lowerCase.hashCode();
+        }
+
+        boolean matches(final ByteSequence raw, final int from) {
+            for (int i = 0; i < bytes.length; i++) {
+                if (raw.byteAt(from + i) != bytes[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    // the known names by length
+    private static final KnownFieldName[][] KNOWN_FIELD_NAMES_BY_LENGTH;
+
+    static {
+        int maxLength = 0;
+        for (String name : KNOWN_FIELD_NAMES) {
+            maxLength = Math.max(maxLength, name.length());
+        }
+        List<List<KnownFieldName>> byLength = new ArrayList<>();
+        for (int i = 0; i <= maxLength; i++) {
+            byLength.add(new ArrayList<>());
+        }
+        for (String name : KNOWN_FIELD_NAMES) {
+            byLength.get(name.length()).add(new KnownFieldName(name));
+        }
+        KNOWN_FIELD_NAMES_BY_LENGTH = new KnownFieldName[maxLength + 1][];
+        for (int i = 0; i <= maxLength; i++) {
+            KNOWN_FIELD_NAMES_BY_LENGTH[i] = byLength.get(i).toArray(new KnownFieldName[0]);
+        }
+    }
+
+    /** The known name of exactly the bytes from <code>from</code> to <code>to</code>, or null. */
+    private static KnownFieldName knownFieldName(final ByteSequence raw, final int from, final int to) {
+        int length = to - from;
+        if (length >= KNOWN_FIELD_NAMES_BY_LENGTH.length) {
+            return null;
+        }
+        for (KnownFieldName known : KNOWN_FIELD_NAMES_BY_LENGTH[length]) {
+            if (known.matches(raw, from)) {
+                return known;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Parses the sequence of bytes into {@link RawField}.
      *
      * @throws MimeException if the input data does not contain a valid MIME field.
@@ -233,6 +313,10 @@ public class RawFieldParser {
         int nameStart = 0;
         while (nameStart < nameEnd && (raw.byteAt(nameStart) == ' ' || raw.byteAt(nameStart) == '\t')) {
             nameStart++;
+        }
+        KnownFieldName known = knownFieldName(raw, nameStart, nameEnd);
+        if (known != null) {
+            return new RawField(raw, colon, known.name, known.lowerCase, null);
         }
         String name = ContentUtil.decode(raw, nameStart, nameEnd - nameStart, StandardCharsets.UTF_8);
         return new RawField(raw, colon, name, null);
@@ -330,7 +414,10 @@ public class RawFieldParser {
      *  is not delimited by any character.
      */
     public String parseToken(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
-        StringBuilder dst = new StringBuilder();
+        // The first word is kept as a String, read from the bytes in one copy: a builder is
+        // created only when a second word comes
+        String first = null;
+        StringBuilder dst = null;
         boolean whitespace = false;
         while (!cursor.atEnd()) {
             char current = (char) (buf.byteAt(cursor.getPos()) & 0xff);
@@ -345,7 +432,13 @@ public class RawFieldParser {
                 whitespace = true;
             } else if (current == '(') {
                 skipComment(buf, cursor);
+            } else if (first == null) {
+                first = copyRun(buf, cursor, delimiters, null, false);
+                whitespace = false;
             } else {
+                if (dst == null) {
+                    dst = builderOf(first, cursor);
+                }
                 if (dst.length() > 0 && whitespace) {
                     dst.append(' ');
                 }
@@ -353,7 +446,7 @@ public class RawFieldParser {
                 whitespace = false;
             }
         }
-        return dst.toString();
+        return joined(first, dst);
     }
 
     /**
@@ -386,7 +479,9 @@ public class RawFieldParser {
 
     private String parseValue(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final boolean boundary, final boolean unescape) {
-        StringBuilder dst = new StringBuilder(initialCapacity(cursor));
+        // As in parseToken: a builder only to join a second word to the first
+        String first = null;
+        StringBuilder dst = null;
         boolean whitespace = false;
         while (!cursor.atEnd()) {
             char current = (char) (buf.byteAt(cursor.getPos()) & 0xff);
@@ -401,21 +496,43 @@ public class RawFieldParser {
                 whitespace = true;
             } else if (current == '(') {
                 skipComment(buf, cursor);
-            } else if (current == '\"') {
-                if (dst.length() > 0 && whitespace) {
-                    dst.append(' ');
-                }
-                copyQuotedContent(buf, cursor, dst, boundary, unescape);
+            } else if (first == null) {
+                first = current == '\"'
+                    ? copyQuotedContent(buf, cursor, null, boundary, unescape)
+                    : copyRun(buf, cursor, delimiters, null, true);
                 whitespace = false;
             } else {
+                if (dst == null) {
+                    dst = builderOf(first, cursor);
+                }
                 if (dst.length() > 0 && whitespace) {
                     dst.append(' ');
                 }
-                copyUnquotedContent(buf, cursor, delimiters, dst);
+                if (current == '\"') {
+                    copyQuotedContent(buf, cursor, dst, boundary, unescape);
+                } else {
+                    copyUnquotedContent(buf, cursor, delimiters, dst);
+                }
                 whitespace = false;
             }
         }
-        return dst.toString();
+        return joined(first, dst);
+    }
+
+    /**
+     * A builder holding the first word of a token, to which more words are joined.
+     */
+    private static StringBuilder builderOf(final String first, final ParserCursor cursor) {
+        // The capacity the builder had before it was created lazily, unless the first piece is
+        // longer: a long token grows through the same sizes, no larger arrays
+        return new StringBuilder(Math.max(initialCapacity(cursor), first.length() + 16)).append(first);
+    }
+
+    private static String joined(final String first, final StringBuilder dst) {
+        if (dst != null) {
+            return dst.toString();
+        }
+        return first != null ? first : "";
     }
 
     /**
@@ -541,6 +658,46 @@ public class RawFieldParser {
         copyRun(buf, cursor, delimiters, dst, true);
     }
 
+    /**
+     * Like {@link #copyContent(ByteSequence, ParserCursor, BitSet, StringBuilder)}, returning the
+     * content rather than appending it: a plain ASCII run is read from the bytes in one copy.
+     *
+     * @param buf buffer with the sequence of bytes to be parsed
+     * @param cursor defines the bounds and current position of the buffer
+     * @param delimiters set of delimiting characters. Can be <code>null</code> if the value
+     *  is delimited by a whitespace or a comment only.
+     */
+    public String readContent(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
+        return copyRun(buf, cursor, delimiters, null, false);
+    }
+
+    /**
+     * Like {@link #copyUnquotedContent(ByteSequence, ParserCursor, BitSet, StringBuilder)},
+     * returning the content rather than appending it.
+     *
+     * @param buf buffer with the sequence of bytes to be parsed
+     * @param cursor defines the bounds and current position of the buffer
+     * @param delimiters set of delimiting characters. Can be <code>null</code> if the value
+     *  is delimited by a whitespace, a quote or a comment only.
+     */
+    public String readUnquotedContent(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
+        return copyRun(buf, cursor, delimiters, null, true);
+    }
+
+    /**
+     * Like {@link #copyQuotedContent(ByteSequence, ParserCursor, StringBuilder, boolean)},
+     * returning the content rather than appending it: the empty string when the cursor is not on
+     * a quote.
+     *
+     * @param buf buffer with the sequence of bytes to be parsed
+     * @param cursor defines the bounds and current position of the buffer
+     * @param decodeEncodedWords whether a content starting with <code>=?</code> is decoded
+     */
+    public String readQuotedContent(final ByteSequence buf, final ParserCursor cursor,
+            final boolean decodeEncodedWords) {
+        return copyQuotedContent(buf, cursor, null, !decodeEncodedWords, true);
+    }
+
     // Bits of the stop chars below 64 that are not delimiters: whitespace (CR and LF are deleted
     // before this test) and '('
     private static final long WSP_OR_COMMENT = 1L << ' ' | 1L << '\t' | 1L << '(';
@@ -555,8 +712,11 @@ public class RawFieldParser {
      * word goes on. A run holding a non-ASCII byte is decoded as UTF-8.
      * <p>
      * The run is found first, then appended at once: the stop test is two bit masks for ASCII.
+     *
+     * @param dst the builder the run is appended to, or <code>null</code> to have it returned
+     * @return the run when <code>dst</code> is <code>null</code>, otherwise <code>null</code>
      */
-    private void copyRun(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
+    private String copyRun(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final StringBuilder dst, final boolean stopAtQuote) {
         long low = 0L;
         long high = 0L;
@@ -615,26 +775,25 @@ public class RawFieldParser {
                     dstRaw.append(bj);
                 }
             }
-            dst.append(ContentUtil.decode(StandardCharsets.UTF_8, dstRaw));
-            return;
+            return emit(ContentUtil.decode(StandardCharsets.UTF_8, dstRaw), dst);
         }
         if (!lineBreak) {
-            if (end == indexFrom) {
-                return;
+            if (dst == null) {
+                return ContentUtil.decode(buf, indexFrom, end - indexFrom);
             }
-            if (end - indexFrom >= BULK_APPEND_MIN && buf instanceof ByteArrayBuffer) {
-                // a long ASCII run appended in one copy rather than a capacity check per char. Not
-                // a short one: the String would cost more than the loop (10 000 one-char runs of
-                // unclosed domain literals allocated 5 times as much)
-                dst.append(new String(((ByteArrayBuffer) buf).buffer(), indexFrom, end - indexFrom,
-                    StandardCharsets.ISO_8859_1));
-                return;
-            }
-            dst.ensureCapacity(dst.length() + (end - indexFrom));
+            appendAscii(buf, indexFrom, end, dst);
+            return null;
+        }
+        if (dst == null) {
+            char[] chars = new char[end - indexFrom];
+            int n = 0;
             for (int j = indexFrom; j < end; j++) {
-                dst.append((char) (buf.byteAt(j) & 0xff));
+                char c = (char) (buf.byteAt(j) & 0xff);
+                if (!isLineBreak(c)) {
+                    chars[n++] = c;
+                }
             }
-            return;
+            return new String(chars, 0, n);
         }
         dst.ensureCapacity(dst.length() + (end - indexFrom));
         for (int j = indexFrom; j < end; j++) {
@@ -643,6 +802,19 @@ public class RawFieldParser {
                 dst.append(c);
             }
         }
+        return null;
+    }
+
+    /**
+     * Returns <code>text</code> when there is no builder, otherwise appends it and returns
+     * <code>null</code>.
+     */
+    private static String emit(final String text, final StringBuilder dst) {
+        if (dst == null) {
+            return text;
+        }
+        dst.append(text);
+        return null;
     }
 
     /**
@@ -686,31 +858,59 @@ public class RawFieldParser {
     }
 
     /**
+     * @param dst the builder the content is appended to, or <code>null</code> to have it returned
      * @param boundary when set, the content is never decoded as encoded words (a boundary, an
      *   address local part)
+     * @return the content when <code>dst</code> is <code>null</code>, otherwise <code>null</code>
      */
-    private void copyQuotedContent(final ByteSequence buf, final ParserCursor cursor,
+    private String copyQuotedContent(final ByteSequence buf, final ParserCursor cursor,
             final StringBuilder dst, final boolean boundary, final boolean unescape) {
         if (cursor.atEnd()) {
-            return;
+            return emit("", dst);
         }
-        int pos = cursor.getPos();
         int indexFrom = cursor.getPos();
         int indexTo = cursor.getUpperBound();
-        char current = (char) (buf.byteAt(pos) & 0xff);
-        if (current != '\"') {
-            return;
+        if (buf.byteAt(indexFrom) != '\"') {
+            return emit("", dst);
         }
-        pos++;
         indexFrom++;
 
+        // The common quoted string holds no quoted pair, no line break and no non-ASCII byte: its
+        // bytes up to the closing quote are its content, read once
+        int end = indexFrom;
+        boolean plain = true;
+        for (; end < indexTo; end++) {
+            byte b = buf.byteAt(end);
+            if (b == '\"') {
+                break;
+            }
+            if (b == '\\' || b == '\r' || b == '\n' || b < 0) {
+                plain = false;
+                break;
+            }
+        }
+        if (plain) {
+            // past the closing quote, or at the upper bound when there is none
+            cursor.updatePos(end < indexTo ? end + 1 : end);
+            if (!boundary && end - indexFrom > 1 && buf.byteAt(indexFrom) == '=' && buf.byteAt(indexFrom + 1) == '?') {
+                String raw = ContentUtil.decode(buf, indexFrom, end - indexFrom);
+                return emit(DecoderUtil.decodeEncodedWords(raw, DecodeMonitor.SILENT), dst);
+            }
+            if (dst == null) {
+                return ContentUtil.decode(buf, indexFrom, end - indexFrom);
+            }
+            appendAscii(buf, indexFrom, end, dst);
+            return null;
+        }
+
+        int pos = indexFrom;
         ByteArrayBuffer dstRaw = DECODE_BUFFER.get();
         dstRaw.clear();
 
         boolean escaped = false;
         for (int i = indexFrom; i < indexTo; i++, pos++) {
             byte currentByte = buf.byteAt(i);
-            current = (char) (currentByte & 0xff);
+            char current = (char) (currentByte & 0xff);
             if (escaped) {
                 if (isLineBreak(current)) {
                     // Deleted, as by MimeUtil#unfold (a fold or a bare CR / LF): the quoted pair
@@ -737,26 +937,39 @@ public class RawFieldParser {
             }
         }
 
+        cursor.updatePos(pos);
         if (CharsetUtil.isASCII(dstRaw)) {
-            // Check for encoded word directly on bytes — avoids an intermediate String
             if (!boundary && dstRaw.length() > 1 && dstRaw.byteAt(0) == '=' && dstRaw.byteAt(1) == '?') {
                 String raw = ContentUtil.decode(dstRaw);
-                dst.append(DecoderUtil.decodeEncodedWords(raw, DecodeMonitor.SILENT));
-            } else {
-                // Pure ASCII, not encoded: append bytes as chars — no String allocation
-                for (int i = 0; i < dstRaw.length(); i++) {
-                    dst.append((char) (dstRaw.byteAt(i) & 0xff));
-                }
+                return emit(DecoderUtil.decodeEncodedWords(raw, DecodeMonitor.SILENT), dst);
             }
-        } else {
-            String decoded = ContentUtil.decode(StandardCharsets.UTF_8, dstRaw);
-            if (!boundary && decoded.startsWith("=?")) {
-                decoded = DecoderUtil.decodeEncodedWords(decoded, DecodeMonitor.SILENT);
+            if (dst == null) {
+                return ContentUtil.decode(dstRaw);
             }
-            dst.append(decoded);
+            appendAscii(dstRaw, 0, dstRaw.length(), dst);
+            return null;
         }
+        String decoded = ContentUtil.decode(StandardCharsets.UTF_8, dstRaw);
+        if (!boundary && decoded.startsWith("=?")) {
+            decoded = DecoderUtil.decodeEncodedWords(decoded, DecodeMonitor.SILENT);
+        }
+        return emit(decoded, dst);
+    }
 
-        cursor.updatePos(pos);
+    /**
+     * Appends the ASCII bytes from <code>from</code> to <code>to</code>: a long run in one copy
+     * rather than a capacity check per char. Not a short one: the String would cost more than the
+     * loop (10 000 one-char runs of unclosed domain literals allocated 5 times as much).
+     */
+    private static void appendAscii(final ByteSequence buf, final int from, final int to, final StringBuilder dst) {
+        if (to - from >= BULK_APPEND_MIN && buf instanceof ByteArrayBuffer) {
+            dst.append(new String(((ByteArrayBuffer) buf).buffer(), from, to - from, StandardCharsets.ISO_8859_1));
+            return;
+        }
+        dst.ensureCapacity(dst.length() + (to - from));
+        for (int j = from; j < to; j++) {
+            dst.append((char) (buf.byteAt(j) & 0xff));
+        }
     }
 
 }
