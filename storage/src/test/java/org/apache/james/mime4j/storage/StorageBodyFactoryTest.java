@@ -89,4 +89,17 @@ public class StorageBodyFactoryTest {
         Assert.assertEquals("UTF-8", new StorageBodyFactory(new MemoryStorageProvider(), DecodeMonitor.SILENT)
             .textBody("caf\u00e9").getMimeCharset());
     }
+
+    @Test
+    public void textBodyShouldEncodeALoneSurrogate() throws Exception {
+        // the JDK UTF-32 decoder gives a lone surrogate for a surrogate code point of a received part
+        StorageBodyFactory factory = new StorageBodyFactory();
+        for (TextBody body : new TextBody[] {
+                factory.textBody("\uD800\r\n-- footer", "UTF-32"), factory.textBody("\uD800\r\n-- footer")}) {
+            Assert.assertEquals("UTF-8", body.getMimeCharset().toUpperCase(Locale.US));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            body.writeTo(out);
+            Assert.assertEquals("?\r\n-- footer", new String(out.toByteArray(), StandardCharsets.UTF_8));
+        }
+    }
 }

@@ -337,11 +337,17 @@ public class MultipartBuilderTest {
     }
 
     @Test
-    public void textBodyWithALoneSurrogateShouldBeRejected() throws Exception {
-        assertThatThrownBy(() -> Message.Builder.of().setBody("a\ud83d", "plain", StandardCharsets.UTF_8))
-            .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> MultipartBuilder.create("mixed").addTextPart("a\ud83d", null))
-            .isInstanceOf(IllegalArgumentException.class);
+    public void textBodyWithALoneSurrogateShouldTakeUtf8AndWriteItAsAQuestionMark() throws Exception {
+        // No charset encodes a lone surrogate, and received text can hold one (a surrogate code
+        // point of a UTF-32 part): it is written as '?', not rejected
+        Message message = Message.Builder.of().setBody("a\ud83d", "plain", StandardCharsets.UTF_8).build();
+        Entity part = MultipartBuilder.create("mixed").addTextPart("a\ud83d", null).build().getBodyParts().get(0);
+        for (Entity entity : Arrays.asList(message, part)) {
+            assertThat(entity.getCharset()).isEqualToIgnoringCase("UTF-8");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ((TextBody) entity.getBody()).writeTo(out);
+            assertThat(new String(out.toByteArray(), StandardCharsets.UTF_8)).isEqualTo("a?");
+        }
     }
 
     @Test
