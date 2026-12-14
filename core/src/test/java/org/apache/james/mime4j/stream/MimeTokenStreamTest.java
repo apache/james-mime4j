@@ -219,4 +219,25 @@ public class MimeTokenStreamTest {
                 EntityState.T_END_OF_STREAM), after);
         }
     }
+
+    @Test
+    public void theEndOfTheStreamShouldGiveTheHeaderBufferBackAndANewParseShouldTakeOneAgain() throws Exception {
+        DefaultFieldBuilder fieldBuilder = new DefaultFieldBuilder(0);
+        MimeTokenStream tokens = new MimeTokenStream(null, null, fieldBuilder, null);
+        byte[] mail = "Subject: first\r\nFrom: a@b\r\n\r\nbody\r\n".getBytes(StandardCharsets.US_ASCII);
+        for (int run = 0; run < 2; run++) {
+            tokens.parse(new ByteArrayInputStream(mail));
+            List<String> fields = new ArrayList<>();
+            for (EntityState state = tokens.getState(); state != EntityState.T_END_OF_STREAM; state = tokens.next()) {
+                if (state == EntityState.T_FIELD) {
+                    fields.add(tokens.getField().getName() + ":" + tokens.getField().getBody());
+                }
+            }
+            Assert.assertEquals(Arrays.asList("Subject:first", "From:a@b"), fields);
+            // released: the array went back to the recycler
+            Assert.assertEquals(0, fieldBuilder.getRaw().capacity());
+        }
+        // a later stop() releases nothing twice
+        tokens.stop();
+    }
 }

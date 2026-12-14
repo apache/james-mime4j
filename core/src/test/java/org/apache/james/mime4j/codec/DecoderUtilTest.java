@@ -357,4 +357,24 @@ public class DecoderUtilTest {
         String body = "=?x=?y?z subject";
         Assert.assertSame(body, DecoderUtil.decodeEncodedWords(body, DecodeMonitor.SILENT));
     }
+
+    @Test
+    public void decodeEncodedWordsShouldGiveTheSameTextWhateverPiecesItIsMadeOf() {
+        String[][] cases = {
+            {"=?UTF-8?Q?caf=C3=A9?=", "caf\u00e9"},
+            {"=?UTF-8?Q?caf=C3=A9?= =?UTF-8?Q?_cr=C3=A8me?=", "caf\u00e9 cr\u00e8me"},
+            {"=?UTF-8?B?w4lsb2RpZQ==?=", "\u00c9lodie"},
+            {"=?UTF-8?Q??=", ""},
+            {"Re: =?UTF-8?Q?caf=C3=A9?=", "Re: caf\u00e9"},
+            {"=?UTF-8?Q?caf=C3=A9?= end", "caf\u00e9 end"},
+            {"=?UTF-8?Q?a?= =?ISO-8859-1?Q?=E9?=", "a\u00e9"},
+            {"=?UTF-8?Q?a?= =?UTF-8?B?w6k=?=", "a\u00e9"},
+            {"=?UNKNOWN-CHARSET?Q?a?=", "=?UNKNOWN-CHARSET?Q?a?="},
+            {"=?UTF-8?Q?a?= =?UNKNOWN-CHARSET?Q?b?=", "a=?UNKNOWN-CHARSET?Q?b?="},
+            {"=?UTF-8?Q?a?= =?unclosed", "a =?unclosed"},
+        };
+        for (String[] c : cases) {
+            Assert.assertEquals(c[0], c[1], DecoderUtil.decodeEncodedWords(c[0], DecodeMonitor.SILENT));
+        }
+    }
 }
