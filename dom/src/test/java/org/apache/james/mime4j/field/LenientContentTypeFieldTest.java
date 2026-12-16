@@ -130,4 +130,13 @@ public class LenientContentTypeFieldTest {
         Assert.assertEquals("iso-8859-1", strict.getCharset());
         Assert.assertEquals("iso-8859-1", lenient.getCharset());
     }
+
+    @Test
+    public void aRepeatedParameterKeepsItsFirstValue() throws Exception {
+        ContentTypeField f = parse("Content-Type: multipart/mixed; boundary=\"A\"; BOUNDARY=\"B\"; "
+                + "name=\"a.pdf\"; name=\"a.js\"; charset=us-ascii; charset=utf-8");
+        Assert.assertEquals("A", f.getBoundary());
+        Assert.assertEquals("a.pdf", f.getParameter("name"));
+        Assert.assertEquals("us-ascii", f.getCharset());
+    }
 }

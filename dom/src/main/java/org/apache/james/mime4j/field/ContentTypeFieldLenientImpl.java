@@ -142,7 +142,9 @@ public class ContentTypeFieldLenientImpl extends AbstractField implements Conten
 
         for (NameValuePair nmp: body.getParams()) {
             String name = nmp.getName().toLowerCase(Locale.US);
-            parameters.put(name, nmp.getValue());
+            // A repeated parameter is an error (RFC 6838 section 4.3) that the RFCs leave unresolved: follow the
+            // convention of keeping the first occurrence, as MimeParameterMapping does for Content-Disposition
+            parameters.putIfAbsent(name, nmp.getValue());
         }
     }
 

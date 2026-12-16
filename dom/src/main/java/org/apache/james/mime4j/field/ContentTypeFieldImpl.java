@@ -216,7 +216,9 @@ public class ContentTypeFieldImpl extends AbstractField implements ContentTypeFi
                 for (int i = 0; i < len; i++) {
                     String paramName = paramNames.get(i).toLowerCase(Locale.US);
                     String paramValue = decodeEncodedWordValue(paramName, paramValues.get(i));
-                    parameters.put(paramName, paramValue);
+                    // A repeated parameter is an error (RFC 6838 section 4.3) that the RFCs leave unresolved: follow the
+                    // convention of keeping the first occurrence, as MimeParameterMapping does for Content-Disposition
+                    parameters.putIfAbsent(paramName, paramValue);
                 }
             }
         }
