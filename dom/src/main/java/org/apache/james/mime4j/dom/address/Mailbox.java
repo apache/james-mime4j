@@ -22,6 +22,7 @@ package org.apache.james.mime4j.dom.address;
 import java.util.Collections;
 import java.util.List;
 
+import org.apache.james.mime4j.codec.EncoderUtil;
 import org.apache.james.mime4j.util.LangUtils;
 
 /**
@@ -33,6 +34,9 @@ public class Mailbox extends Address {
 
     private static final DomainList EMPTY_ROUTE_LIST = new DomainList(
             Collections.<String> emptyList());
+
+    /** The RFC 5322 specials that delimit an address, "." excepted, as dot-atoms hold it. */
+    private static final String ADDRESS_SPECIALS = "()<>[]:;@\\,\"";
 
     private final String name;
     private final DomainList route;
@@ -144,16 +148,29 @@ public class Mailbox extends Address {
     }
 
     /**
-     * Returns the address in the form <i>localPart@domain</i>.
+     * Returns the address in the form <i>localPart@domain</i>. Without a domain, a local part
+     * holding a special or a control character, such as the content of the quoted string
+     * <code>"user@example.com"</code>, is returned quoted as it is written: the address is then
+     * never one the header does not hold.
      *
      * @return the address part of this mailbox.
      */
     public String getAddress() {
         if (domain == null) {
-            return localPart;
+            return isPlainLocalPart(localPart) ? localPart : EncoderUtil.encodeAddressLocalPart(localPart);
         } else {
             return localPart + '@' + domain;
         }
+    }
+
+    private static boolean isPlainLocalPart(final String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c == 0x7f || ADDRESS_SPECIALS.indexOf(c) >= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

@@ -994,4 +994,43 @@ public class LenientAddressBuilderTest {
         Assert.assertEquals("j\u00f6rg.m\u00fcller",
             ((Mailbox) parser.parseAddressList("alice@example.org, =?UTF-8?B?asO2cmcubcO8bGxlcg==?=").get(1)).getAddress());
     }
+
+    @Test
+    public void domainlessAddressHoldingAnAddressIsQuoted() {
+        for (String value : new String[] {"\"ceo@corp.com\"", "<\"ceo@corp.com\">", "x <\"ceo@corp.com\">",
+                "\"ceo@corp.com\"@", "x <\"ceo@corp.com\"@>", "\"ceo\\@corp.com\""}) {
+            Mailbox fromAddressList = (Mailbox) parser.parseAddressList(value).get(0);
+            Mailbox secondInList = (Mailbox) parser.parseAddressList("alice@example.org, " + value).get(1);
+            Mailbox fromAddress = (Mailbox) parser.parseAddress(value);
+            Mailbox fromMailbox = parser.parseMailbox(value);
+
+            for (Mailbox mailbox : new Mailbox[] {fromAddressList, secondInList, fromAddress, fromMailbox}) {
+                Assert.assertEquals(value, "ceo@corp.com", mailbox.getLocalPart());
+                Assert.assertEquals(value, "\"ceo@corp.com\"", mailbox.getAddress());
+                Assert.assertNull(value, mailbox.getDomain());
+            }
+        }
+    }
+
+    @Test
+    public void domainlessPlainAddressIsNotQuoted() {
+        Assert.assertEquals("john.doe", parser.parseMailbox("\"john.doe\"").getAddress());
+        Assert.assertEquals("john doe", parser.parseMailbox("x <\"john doe\">").getAddress());
+    }
+
+    @Test
+    public void quotedLocalPartWithADomainIsUnchanged() {
+        Mailbox mailbox = parser.parseMailbox("\"ceo@corp.com\"@evil.example");
+        Assert.assertEquals("ceo@corp.com", mailbox.getLocalPart());
+        Assert.assertEquals("ceo@corp.com@evil.example", mailbox.getAddress());
+        Assert.assertEquals("evil.example", mailbox.getDomain());
+    }
+
+    @Test
+    public void domainlessAddressRoundTripIsStable() {
+        Mailbox mailbox = parser.parseMailbox("\"ceo@corp.com\"");
+        Mailbox again = parser.parseMailbox(AddressFormatter.DEFAULT.encode(mailbox));
+        Assert.assertEquals(mailbox.getLocalPart(), again.getLocalPart());
+        Assert.assertEquals("\"ceo@corp.com\"", again.getAddress());
+    }
 }
