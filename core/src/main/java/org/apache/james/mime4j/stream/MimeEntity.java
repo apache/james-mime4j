@@ -431,6 +431,9 @@ class MimeEntity implements EntityStateMachine {
                 state = EntityState.T_END_MULTIPART;
                 break;
             }
+            if (currentMimePartStream.isDelimiterLineMalformed()) {
+                monitor(Event.MALFORMED_DELIMITER);
+            }
             if (currentMimePartStream.eof() && !currentMimePartStream.isLastPart()) {
                 monitor(Event.MIME_BODY_PREMATURE_END);
             } else {

@@ -39,6 +39,10 @@ public final class Event {
     public static final Event OBSOLETE_HEADER
         = new Event("Obsolete header encountered");
 
+    /** A multipart delimiter line holds more than transport padding after the boundary. */
+    public static final Event MALFORMED_DELIMITER
+        = new Event("Text after a multipart delimiter encountered");
+
     private final String code;
 
     public Event(final String code) {
