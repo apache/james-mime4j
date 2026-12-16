@@ -48,6 +48,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
     private int boundaryLen;
     private boolean lastPart;
     private boolean completed;
+    private boolean delimiterLineMalformed;
 
     /**
      * Delimiter search state, kept across refills so that no byte is compared twice.
@@ -479,6 +480,8 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
             }
             buffer.skip(boundaryLen);
             boolean checkForLastPart = true;
+            // RFC 2046 allows only transport padding (SP / HTAB) after "--boundary" or "--boundary--"
+            boolean padding = false;
             for (;;) {
                 if (buffer.length() > 1) {
                     int ch1 = buffer.byteAt(buffer.pos());
@@ -486,6 +489,8 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
 
                     if (checkForLastPart) if (ch1 == '-' && ch2 == '-') {
                         this.lastPart = true;
+                        // "--" closes the multipart right after the boundary only
+                        delimiterLineMalformed |= padding;
                         buffer.skip(2);
                         checkForLastPart = false;
                         continue;
@@ -498,7 +503,10 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                         buffer.skip(1);
                         break;
                     } else {
-                        // ignoring everything in a line starting with a boundary.
+                        // ignoring everything in a line starting with a boundary, as RFC 2046 asks of
+                        // receivers: report whatever is not transport padding
+                        delimiterLineMalformed |= ch1 != ' ' && ch1 != '\t';
+                        padding = true;
                         buffer.skip(1);
                     }
 
@@ -506,6 +514,8 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                     if (eof) {
                         if (buffer.length() == 1) {
                             // a last byte ends the delimiter line (LF) or belongs to it
+                            int ch = buffer.byteAt(buffer.pos());
+                            delimiterLineMalformed |= !CharsetUtil.isWhitespace((char) ch);
                             buffer.skip(1);
                         }
                         break;
@@ -522,6 +532,17 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
 
     public boolean isLastPart() {
         return lastPart;
+    }
+
+    /**
+     * Whether the delimiter line that ended this part holds more than transport padding after the
+     * boundary, as {@code --boundary x} or {@code --boundary--x}. Such a line is still read as a
+     * delimiter, the rest of it being ignored, but RFC 2046 does not allow it.
+     *
+     * @return true once a malformed delimiter line has been skipped
+     */
+    public boolean isDelimiterLineMalformed() {
+        return delimiterLineMalformed;
     }
 
     public boolean eof() {
