@@ -170,6 +170,15 @@ public class FallbackBodyDescriptorBuilderTest extends TestCase {
         assertNull(bd.getCharset());
     }
 
+    public void testRepeatedParameterKeepsItsFirstValue() throws Exception {
+        FallbackBodyDescriptorBuilder builder = new FallbackBodyDescriptorBuilder();
+        builder.addField(new RawField("Content-Type",
+                "multipart/mixed; boundary=\"A\"; BOUNDARY=\"B\"; charset=us-ascii; charset=utf-8"));
+        BodyDescriptor bd = builder.build();
+        assertEquals("A", bd.getBoundary());
+        assertEquals("us-ascii", bd.getCharset());
+    }
+
     public void testQuotedBoundaryShouldNotBeDecodedAsEncodedWord() throws Exception {
         FallbackBodyDescriptorBuilder builder = new FallbackBodyDescriptorBuilder();
         builder.addField(new RawField("Content-Type", "multipart/mixed; boundary=\"=?utf-8?q?x?=\""));
