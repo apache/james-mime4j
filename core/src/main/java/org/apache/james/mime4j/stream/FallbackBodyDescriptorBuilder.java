@@ -161,7 +161,9 @@ class FallbackBodyDescriptorBuilder implements BodyDescriptorBuilder {
         Map<String, String> params = new HashMap<String, String>();
         for (NameValuePair nmp: body.getParams()) {
             String name = nmp.getName().toLowerCase(Locale.US);
-            params.put(name, nmp.getValue());
+            // A repeated parameter is an error (RFC 6838 section 4.3) that the RFCs leave unresolved: follow the
+            // convention of keeping the first occurrence, as MimeParameterMapping does for Content-Disposition
+            params.putIfAbsent(name, nmp.getValue());
         }
 
         String type = null;
