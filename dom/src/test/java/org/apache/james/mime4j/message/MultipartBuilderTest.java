@@ -369,6 +369,40 @@ public class MultipartBuilderTest {
             .getBodyParts().get(0).getHeader().getField("Content-Type")).getCharset()).isEqualTo("ISO-8859-1");
     }
 
+    @Test
+    public void callerBoundaryParameterShouldNotReplaceTheUniqueBoundary() throws Exception {
+        Multipart inner = MultipartBuilder.create("mixed")
+            .addContentTypeParameter(new NameValuePair("boundary", ""))
+            .addBinaryPart(new byte[0], "application/octet-stream")
+            .build();
+        Multipart outer = MultipartBuilder.create("mixed")
+            .addContentTypeParameter(new NameValuePair("boundary", ""))
+            .addBodyPart(BodyPartBuilder.create().setBody(inner))
+            .addBinaryPart(new byte[0], "application/octet-stream")
+            .build();
+
+        Multipart parsed = (Multipart) writeAndParse(Message.Builder.of().setBody(outer).build()).getBody();
+
+        assertThat(parsed.getCount()).isEqualTo(2);
+        assertThat(parsed.getEpilogue()).isNullOrEmpty();
+        assertThat(((Multipart) parsed.getBodyParts().get(0).getBody()).getCount()).isEqualTo(1);
+    }
+
+    @Test
+    public void contentTypeShouldHoldOnlyTheUniqueBoundary() {
+        Message message = Message.Builder.of()
+            .setBody(MultipartBuilder.create("report")
+                .addContentTypeParameter(new NameValuePair("BOUNDARY", "caller"))
+                .addContentTypeParameter(new NameValuePair("report-type", "disposition-notification"))
+                .build())
+            .build();
+
+        ContentTypeField field = (ContentTypeField) message.getHeader().getField("Content-Type");
+        assertThat(field.getBoundary()).startsWith("-=Part.");
+        assertThat(field.getParameter("report-type")).isEqualTo("disposition-notification");
+        assertThat(field.getBody()).doesNotContain("caller").containsOnlyOnce("boundary=");
+    }
+
     private static Message writeAndParse(Message message) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         new DefaultMessageWriter().writeMessage(message, out);

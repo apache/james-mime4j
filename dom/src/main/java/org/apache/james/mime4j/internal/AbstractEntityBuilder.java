@@ -576,8 +576,13 @@ public abstract class AbstractEntityBuilder {
     public AbstractEntityBuilder setBody(Multipart multipart) {
         this.body = multipart;
         if (multipart != null) {
-            List<NameValuePair> parameters =
-                new ArrayList<NameValuePair>(multipart.getContentTypeParameters());
+            List<NameValuePair> parameters = new ArrayList<NameValuePair>();
+            for (NameValuePair parameter : multipart.getContentTypeParameters()) {
+                // The first value of a repeated parameter wins: it would replace the unique boundary added below
+                if (!"boundary".equalsIgnoreCase(parameter.getName())) {
+                    parameters.add(parameter);
+                }
+            }
             parameters.add(new NameValuePair("boundary", MimeUtil.createUniqueBoundary()));
             setField(Fields.contentType("multipart/" + multipart.getSubType(),
                         parameters.toArray(new NameValuePair[0])));
