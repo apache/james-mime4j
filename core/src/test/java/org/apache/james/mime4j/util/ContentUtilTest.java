@@ -19,6 +19,12 @@
 
 package org.apache.james.mime4j.util;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
 
 import org.junit.Assert;
@@ -77,4 +83,61 @@ public class ContentUtilTest {
             bytes(ContentUtil.encode(value)));
     }
 
+    @Test
+    public void toStringShouldReadAsAsciiWhenTheDecoderFails() {
+        byte[] bytes = "a\u00e9".getBytes(StandardCharsets.ISO_8859_1);
+
+        Assert.assertEquals("a\uFFFD", ContentUtil.toString(bytes, new FailingCharset()));
+        Assert.assertEquals("\uFFFD", ContentUtil.toString(bytes, 1, 1, new FailingCharset()));
+    }
+
+    @Test
+    public void toStringShouldReadAsAsciiWhenTheDecoderReportsMalformedBytesAtTheEnd() {
+        Charset charset = new FailingCharset() {
+            @Override
+            public CharsetDecoder newDecoder() {
+                return new CharsetDecoder(this, 1, 1) {
+                    @Override
+                    protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+                        in.position(in.limit());
+                        return CoderResult.UNDERFLOW;
+                    }
+
+                    @Override
+                    protected CoderResult implFlush(CharBuffer out) {
+                        return CoderResult.malformedForLength(1);
+                    }
+                };
+            }
+        };
+
+        Assert.assertEquals("a\uFFFD", ContentUtil.toString("a\u00e9".getBytes(StandardCharsets.ISO_8859_1), charset));
+    }
+
+    /** A charset whose decoder fails on every byte, as one coming from a charset provider can do. */
+    public static class FailingCharset extends Charset {
+        public FailingCharset() {
+            super("x-failing", new String[0]);
+        }
+
+        @Override
+        public boolean contains(Charset charset) {
+            return false;
+        }
+
+        @Override
+        public CharsetDecoder newDecoder() {
+            return new CharsetDecoder(this, 1, 1) {
+                @Override
+                protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+                    throw new ArrayIndexOutOfBoundsException("expected by the test");
+                }
+            };
+        }
+
+        @Override
+        public CharsetEncoder newEncoder() {
+            throw new UnsupportedOperationException();
+        }
+    }
 }

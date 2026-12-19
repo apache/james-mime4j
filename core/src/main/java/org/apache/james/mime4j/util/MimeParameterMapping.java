@@ -242,7 +242,7 @@ public class MimeParameterMapping {
                 bytes[count++] = unescape(value, position);
                 position += 3;
             }
-            result.append(new String(bytes, 0, count, charset));
+            result.append(ContentUtil.toString(bytes, 0, count, charset));
             escape = value.indexOf('%', position);
         }
         return result.append(value, position, value.length()).toString();
