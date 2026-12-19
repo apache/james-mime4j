@@ -19,6 +19,7 @@
 
 package org.apache.james.mime4j.codec;
 
+import org.apache.james.mime4j.util.ContentUtilTest;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -401,5 +402,11 @@ public class DecoderUtilTest {
         DecoderUtil.decodeEncodedWords("=?UTF-8?Q??= =?ISO-8859-1?Q??= =?UTF-8?Q??=", DecodeMonitor.SILENT, null, overrides);
 
         Assert.assertEquals(0, lookups.get());
+    }
+
+    @Test
+    public void decodeEncodedWordsShouldReadAsAsciiWhenTheDecoderFails() {
+        Assert.assertEquals("before a\uFFFD after",
+            DecoderUtil.decodeEncodedWords("before =?x-failing?Q?a=E9?= after", new ContentUtilTest.FailingCharset()));
     }
 }

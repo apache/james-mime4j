@@ -29,7 +29,9 @@ import java.io.Writer;
 import java.lang.ref.SoftReference;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CoderMalfunctionError;
 import java.nio.charset.StandardCharsets;
 
 import org.apache.commons.io.output.UnsynchronizedByteArrayOutputStream;
@@ -330,18 +332,33 @@ public class ContentUtil {
         if (b == null) {
             return null;
         }
-        return new String(b, charset != null ? charset : Charsets.DEFAULT_CHARSET);
+        return toString(b, 0, b.length, charset);
     }
 
     public static String toAsciiString(final byte[] b) {
         return toString(b, Charsets.US_ASCII);
     }
 
+    /**
+     * Malformed bytes are replaced with U+FFFD. The bytes are read as US-ASCII when the decoder of the charset,
+     * which can come from a charset provider, fails on them.
+     */
     public static String toString(final byte[] b, int off, int len, final Charset charset) {
         if (b == null) {
             return null;
         }
-        return new String(b, off, len, charset != null ? charset : Charsets.DEFAULT_CHARSET);
+        try {
+            return new String(b, off, len, charset != null ? charset : Charsets.DEFAULT_CHARSET);
+        } catch (Error e) {
+            // String wraps the malformed input a decoder reports once at the end of the bytes
+            if (e instanceof CoderMalfunctionError || e.getCause() instanceof CharacterCodingException) {
+                return new String(b, off, len, Charsets.US_ASCII);
+            }
+            throw e;
+        } catch (RuntimeException e) {
+            // Java 8 and 11 do not turn the exceptions of a decoder into a CoderMalfunctionError
+            return new String(b, off, len, Charsets.US_ASCII);
+        }
     }
 
     public static String toAsciiString(final byte[] b, int off, int len) {
@@ -352,7 +369,7 @@ public class ContentUtil {
         if (b == null) {
             return null;
         }
-        return new String(b.buffer(), 0, b.length(), charset != null ? charset : Charsets.DEFAULT_CHARSET);
+        return toString(b.buffer(), 0, b.length(), charset);
     }
 
     public static String toAsciiString(final ByteArrayBuffer b) {

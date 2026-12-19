@@ -32,6 +32,7 @@ import java.util.Map;
 
 import org.apache.james.mime4j.util.BufferRecycler;
 import org.apache.james.mime4j.util.CharsetUtil;
+import org.apache.james.mime4j.util.ContentUtil;
 
 /**
  * Static methods for decoding strings, byte arrays and encoded words.
@@ -82,7 +83,7 @@ public class DecoderUtil {
         }
 
         String drainToString(Charset charset) {
-            String s = new String(buf, 0, len, charset);
+            String s = ContentUtil.toString(buf, 0, len, charset);
             len = 0;
             return s;
         }
