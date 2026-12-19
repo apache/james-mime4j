@@ -30,7 +30,9 @@ import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class DecoderUtilTest {
 
@@ -376,5 +378,28 @@ public class DecoderUtilTest {
         for (String[] c : cases) {
             Assert.assertEquals(c[0], c[1], DecoderUtil.decodeEncodedWords(c[0], DecodeMonitor.SILENT));
         }
+    }
+
+    @Test
+    public void anEmptyWordShouldNotChangeTheCharsetOfTheWordsAroundIt() {
+        Assert.assertEquals("\u00e9", DecoderUtil.decodeEncodedWords("=?UTF-8?Q?=C3?= =?UTF-8?Q??= =?UTF-8?Q?=A9?="));
+        Assert.assertEquals("\u00e9\u00e9", DecoderUtil.decodeEncodedWords("=?UTF-8?Q?=C3=A9?= =?ISO-8859-1?Q??= =?ISO-8859-1?Q?=E9?="));
+        Assert.assertEquals("\u00e9\u00e9", DecoderUtil.decodeEncodedWords("=?UTF-8?Q?=C3=A9?= =?x-unknown?Q??= =?UTF-8?Q?=C3=A9?="));
+    }
+
+    @Test
+    public void theCharsetOfAnEmptyWordShouldNotBeLookedUp() {
+        AtomicInteger lookups = new AtomicInteger();
+        Map<Charset, Charset> overrides = new HashMap<Charset, Charset>() {
+            @Override
+            public Charset get(Object key) {
+                lookups.incrementAndGet();
+                return super.get(key);
+            }
+        };
+
+        DecoderUtil.decodeEncodedWords("=?UTF-8?Q??= =?ISO-8859-1?Q??= =?UTF-8?Q??=", DecodeMonitor.SILENT, null, overrides);
+
+        Assert.assertEquals(0, lookups.get());
     }
 }

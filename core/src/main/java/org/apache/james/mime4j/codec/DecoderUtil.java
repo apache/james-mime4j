@@ -438,21 +438,23 @@ public class DecoderUtil {
 
                 if (!sameCharset) {
                     result.drain(out, charset);
+                    charset = null;
                 }
 
                 if (!encoding.isEmpty() && !curEncoding.equals(encoding)){
                     result.drain(out, charset);
                 }
 
-                if (!sameCharset || charset == null) {
-                    charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
-                }
                 mimeCharset=mimeCurCharset;
                 encoding=curEncoding;
 
                 if (encodedTextStart == encodedTextEnd) {
+                    // nothing to decode: the charset is not needed
                     position = encodedTextEnd + 2;
                     continue;
+                }
+                if (charset == null) {
+                    charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
                 }
                 if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, out)) {
                     // the words decoded before it come first
