@@ -22,6 +22,12 @@ package org.apache.james.mime4j.util;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.UnsupportedCharsetException;
+import java.nio.charset.spi.CharsetProvider;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
 
 import org.apache.james.mime4j.Charsets;
 
@@ -29,6 +35,55 @@ import org.apache.james.mime4j.Charsets;
  * Utility class for working with character sets.
  */
 public class CharsetUtil {
+
+    /**
+     * The charsets of this JVM by name and alias, loaded once. {@link Charset#forName(String)} asks the charset
+     * providers again each time it is given a name that the JDK does not support itself.
+     */
+    private static final class KnownCharsets {
+        /** null when the charsets cannot be listed, for instance because a charset provider cannot be loaded or memory is missing */
+        private static final Map<String, Charset> BY_LOWER_CASE_NAME = load();
+
+        private static Map<String, Charset> load() {
+            try {
+                Map<String, Charset> charsets = new HashMap<>();
+                for (Charset charset : Charset.availableCharsets().values()) {
+                    addNames(charsets, charset);
+                }
+                // A charset that the JDK also has is not listed above, while Charset.forName finds its other aliases
+                for (CharsetProvider provider : ServiceLoader.load(CharsetProvider.class, ClassLoader.getSystemClassLoader())) {
+                    provider.charsets().forEachRemaining(charset -> addNames(charsets, charset));
+                }
+                return charsets;
+            } catch (ServiceConfigurationError | LinkageError | VirtualMachineError | RuntimeException e) {
+                return null;
+            }
+        }
+
+        private static void addNames(Map<String, Charset> charsets, Charset charset) {
+            add(charsets, charset.name());
+            for (String alias : charset.aliases()) {
+                add(charsets, alias);
+            }
+        }
+
+        private static void add(Map<String, Charset> charsets, String name) {
+            Charset charset = forName(name);
+            if (charset != null) {
+                charsets.put(name.toLowerCase(Locale.ROOT), charset);
+            }
+        }
+    }
+
+    private static Charset forName(String name) {
+        try {
+            return Charset.forName(name);
+        } catch (IllegalCharsetNameException ex) {
+            return null;
+        } catch (UnsupportedCharsetException ex) {
+            return null;
+        }
+    }
 
     /** carriage return - line feed sequence */
     public static final String CRLF = "\r\n";
@@ -184,18 +239,20 @@ public class CharsetUtil {
      * that catches {@link IllegalCharsetNameException} and
      *  {@link UnsupportedCharsetException} and returns <code>null</code>.
      * </p>
+     * <p>
+     * The charsets are listed once: a charset provider
+     * must list its charsets and their aliases for them to be found.
+     * </p>
      */
     public static Charset lookup(final String name) {
         if (name == null) {
             return null;
         }
-        try {
-            return Charset.forName(name);
-        } catch (IllegalCharsetNameException ex) {
-            return null;
-        } catch (UnsupportedCharsetException ex) {
-            return null;
+        if (KnownCharsets.BY_LOWER_CASE_NAME == null) {
+            return forName(name);
         }
+        // Some other characters have an ASCII lower case, like the Kelvin sign
+        return isASCII(name) ? KnownCharsets.BY_LOWER_CASE_NAME.get(name.toLowerCase(Locale.ROOT)) : null;
     }
 
  

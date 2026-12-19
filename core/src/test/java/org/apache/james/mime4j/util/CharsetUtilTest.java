@@ -20,6 +20,9 @@
 package org.apache.james.mime4j.util;
 
 import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 import org.apache.james.mime4j.Charsets;
 import org.junit.Assert;
@@ -62,4 +65,25 @@ public class CharsetUtilTest {
         Assert.assertNull(c1);
     }
 
+    @Test
+    public void lookupShouldFindEveryCharsetOfTheJvmByNameAndAliasWhateverTheCase() {
+        for (Charset charset : Charset.availableCharsets().values()) {
+            List<String> names = new ArrayList<>(charset.aliases());
+            names.add(charset.name());
+            for (String name : names) {
+                Assert.assertEquals(Charset.forName(name), CharsetUtil.lookup(name));
+                Assert.assertEquals(Charset.forName(name), CharsetUtil.lookup(name.toUpperCase(Locale.ROOT)));
+                Assert.assertEquals(Charset.forName(name), CharsetUtil.lookup(name.toLowerCase(Locale.ROOT)));
+            }
+        }
+    }
+
+    @Test
+    public void lookupShouldReturnNullWhenTheCharsetIsUnknownOrItsNameIllegal() {
+        Assert.assertNull(CharsetUtil.lookup("x-unknown"));
+        Assert.assertNull(CharsetUtil.lookup(""));
+        Assert.assertNull(CharsetUtil.lookup(" utf-8"));
+        Assert.assertNull(CharsetUtil.lookup("\u212Aoi8-r"));
+        Assert.assertNull(CharsetUtil.lookup(null));
+    }
 }
