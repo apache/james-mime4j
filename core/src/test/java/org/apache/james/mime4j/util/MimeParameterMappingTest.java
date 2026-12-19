@@ -151,4 +151,29 @@ public class MimeParameterMappingTest {
         laterSection.addParameter("filename*1", null);
         Assert.assertEquals("a", laterSection.get("filename"));
     }
+
+    @Test
+    public void aValueWhoseCharsetIsUnknownOrIllegalShouldBeLeftEncoded() {
+        MimeParameterMapping mapping = new MimeParameterMapping();
+        mapping.addParameter("unknown*", "x-unknown''a%20b");
+        mapping.addParameter("illegal*", " utf-8''a%20b");
+        mapping.addParameter("sections*0*", "x-unknown''a%20b");
+        mapping.addParameter("sections*1*", "%20c");
+
+        Assert.assertEquals("a%20b", mapping.get("unknown"));
+        Assert.assertEquals("a%20b", mapping.get("illegal"));
+        Assert.assertEquals("a%20b%20c", mapping.get("sections"));
+    }
+
+    @Test
+    public void onlyTheEscapesOfAnExtendedValueShouldBeDecoded() {
+        MimeParameterMapping mapping = new MimeParameterMapping();
+        mapping.addParameter("a*", "utf-8''%E2%82%AC+b%20\u00e9%41");
+        mapping.addParameter("incomplete*", "utf-8''a%4");
+        mapping.addParameter("invalid*", "utf-8''a%zz");
+
+        Assert.assertEquals("\u20ac+b \u00e9A", mapping.get("a"));
+        Assert.assertEquals("utf-8''a%4", mapping.get("incomplete"));
+        Assert.assertEquals("utf-8''a%zz", mapping.get("invalid"));
+    }
 }

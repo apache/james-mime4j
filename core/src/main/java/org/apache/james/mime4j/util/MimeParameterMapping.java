@@ -19,7 +19,6 @@
 
 package org.apache.james.mime4j.util;
 
-import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.util.Collections;
 import java.util.HashMap;
@@ -174,15 +173,13 @@ public class MimeParameterMapping {
         if (charsetEnd < 0 || languageEnd < 0) {
             return MimeUtil.unscrambleHeaderValue(value);
         }
-        String charset = value.substring(0, charsetEnd);
+        Charset charset = CharsetUtil.lookup(value.substring(0, charsetEnd));
         String fileName = value.substring(languageEnd + 1);
         //check that the charset is valid
-        try {
-            Charset.forName(charset);
-        } catch (IllegalArgumentException e) {
+        if (charset == null) {
             return fileName;
         }
-        return urlDecode(fileName, charset);
+        return percentDecode(fileName, charset);
     }
 
     /**
@@ -200,10 +197,8 @@ public class MimeParameterMapping {
         if (!first.encoded || charsetEnd < 0 || languageEnd < 0) {
             return MimeUtil.unscrambleHeaderValue(joinSections(sections));
         }
-        String charset = value.substring(0, charsetEnd);
-        try {
-            Charset.forName(charset);
-        } catch (IllegalArgumentException e) {
+        Charset charset = CharsetUtil.lookup(value.substring(0, charsetEnd));
+        if (charset == null) {
             return joinSections(sections).substring(languageEnd + 1);
         }
         StringBuilder encoded = new StringBuilder(value.substring(languageEnd + 1));
@@ -215,7 +210,7 @@ public class MimeParameterMapping {
                 encoded.append(section.value.replace("%", "%25"));
             }
         }
-        return urlDecode(encoded.toString(), charset);
+        return percentDecode(encoded.toString(), charset);
     }
 
     private static String joinSections(TreeMap<Integer, Section> sections) {
@@ -227,13 +222,45 @@ public class MimeParameterMapping {
         return result.toString();
     }
 
-    private String urlDecode(String value, String charset) throws DecodeException {
-        try {
-            // RFC 2231 only uses %XX escapes: '+' is not a space
-            return java.net.URLDecoder.decode(value.replace("+", "%2B"), charset);
-        } catch (Exception e) {
-            throw new DecodeException(e);
+    /**
+     * RFC 2231 only uses %XX escapes: '+' is not a space but the byte 0x2B.
+     */
+    private String percentDecode(String text, Charset charset) throws DecodeException {
+        String value = text.replace("+", "%2B");
+        int escape = value.indexOf('%');
+        if (escape < 0) {
+            return value;
         }
+        StringBuilder result = new StringBuilder(value.length());
+        byte[] bytes = new byte[(value.length() - escape) / 3];
+        int position = 0;
+        while (escape >= 0) {
+            result.append(value, position, escape);
+            position = escape;
+            int count = 0;
+            while (position < value.length() && value.charAt(position) == '%') {
+                bytes[count++] = unescape(value, position);
+                position += 3;
+            }
+            result.append(new String(bytes, 0, count, charset));
+            escape = value.indexOf('%', position);
+        }
+        return result.append(value, position, value.length()).toString();
+    }
+
+    private byte unescape(String value, int position) throws DecodeException {
+        if (position + 2 < value.length()) {
+            int high = hexDigit(value.charAt(position + 1));
+            int low = hexDigit(value.charAt(position + 2));
+            if (high >= 0 && low >= 0) {
+                return (byte) (high << 4 | low);
+            }
+        }
+        throw new DecodeException(new IllegalArgumentException("Illegal escape at position " + position));
+    }
+
+    private static int hexDigit(char c) {
+        return CharsetUtil.isASCII(c) ? Character.digit(c, 16) : -1;
     }
 
     private ParameterTypePair getParameterTypePair(String parameterName) {

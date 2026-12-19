@@ -27,8 +27,6 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
-import java.nio.charset.IllegalCharsetNameException;
-import java.nio.charset.UnsupportedCharsetException;
 
 import org.apache.james.mime4j.Charsets;
 import org.apache.james.mime4j.dom.BinaryBody;
@@ -86,16 +84,12 @@ public class BasicBodyFactory implements BodyFactory {
      */
     protected Charset resolveCharset(final String mimeCharset) throws UnsupportedEncodingException {
         if (mimeCharset != null) {
-            try {
-                return Charset.forName(mimeCharset);
-            } catch (UnsupportedCharsetException ex) {
-                if (defaultCharset == null) {
-                    throw new UnsupportedEncodingException(mimeCharset);
-                }
-            } catch (IllegalCharsetNameException ex) {
-                if (defaultCharset == null) {
-                    throw new UnsupportedEncodingException(mimeCharset);
-                }
+            Charset charset = CharsetUtil.lookup(mimeCharset);
+            if (charset != null) {
+                return charset;
+            }
+            if (defaultCharset == null) {
+                throw new UnsupportedEncodingException(mimeCharset);
             }
         }
         return defaultCharset;
