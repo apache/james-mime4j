@@ -32,6 +32,7 @@ import java.util.Map;
 
 import org.apache.james.mime4j.util.BufferRecycler;
 import org.apache.james.mime4j.util.CharsetUtil;
+import org.apache.james.mime4j.util.ContentUtil;
 
 /**
  * Static methods for decoding strings, byte arrays and encoded words.
@@ -82,7 +83,7 @@ public class DecoderUtil {
         }
 
         String drainToString(Charset charset) {
-            String s = new String(buf, 0, len, charset);
+            String s = ContentUtil.toString(buf, 0, len, charset);
             len = 0;
             return s;
         }
@@ -438,21 +439,23 @@ public class DecoderUtil {
 
                 if (!sameCharset) {
                     result.drain(out, charset);
+                    charset = null;
                 }
 
                 if (!encoding.isEmpty() && !curEncoding.equals(encoding)){
                     result.drain(out, charset);
                 }
 
-                if (!sameCharset || charset == null) {
-                    charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
-                }
                 mimeCharset=mimeCurCharset;
                 encoding=curEncoding;
 
                 if (encodedTextStart == encodedTextEnd) {
+                    // nothing to decode: the charset is not needed
                     position = encodedTextEnd + 2;
                     continue;
+                }
+                if (charset == null) {
+                    charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
                 }
                 if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, out)) {
                     // the words decoded before it come first
