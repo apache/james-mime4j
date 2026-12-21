@@ -491,7 +491,8 @@ public class LenientAddressBuilderTest {
     public void testParseAddressWithUnquotedEmailAddressInName() throws Exception {
         Address address = parser.parseAddress("test@test.com <test@test.com>");
         Assert.assertTrue(address instanceof Mailbox);
-        Assert.assertEquals("test@test.com<test@test.com>", ((Mailbox) address).getAddress());
+        Assert.assertEquals("test@test.com", ((Mailbox) address).getName());
+        Assert.assertEquals("test@test.com", ((Mailbox) address).getAddress());
     }
 
     @Test
@@ -743,11 +744,11 @@ public class LenientAddressBuilderTest {
     public void parseAddressListShouldBeLinearOnManyUnclosedDomainLiterals() {
         StringBuilder sb = new StringBuilder("a@b");
         for (int i = 0; i < 100000; i++) {
-            sb.append("[x ");
+            sb.append("[x .");
         }
         AddressList list = parser.parseAddressList(sb);
         Assert.assertEquals(1, list.size());
-        Assert.assertEquals("b[x[x[x", ((Mailbox) list.get(0)).getDomain().substring(0, 7));
+        Assert.assertEquals("b[x.[x.[x", ((Mailbox) list.get(0)).getDomain().substring(0, 9));
     }
 
     @Test(timeout = 5000)
@@ -767,6 +768,112 @@ public class LenientAddressBuilderTest {
         }
     }
 
+    private static String describe(AddressList list) {
+        StringBuilder sb = new StringBuilder();
+        for (Address address : list) {
+            sb.append(sb.length() == 0 ? "" : " | ");
+            if (address instanceof Group) {
+                Group group = (Group) address;
+                sb.append(group.getName()).append(":{")
+                    .append(describe(new AddressList(new ArrayList<Address>(group.getMailboxes()), true))).append('}');
+            } else {
+                Mailbox mailbox = (Mailbox) address;
+                sb.append(mailbox.getName() == null ? "" : mailbox.getName() + " ")
+                    .append('<').append(mailbox.getAddress()).append('>');
+            }
+        }
+        return sb.toString();
+    }
+
+    @Test
+    public void theDomainOfAnAddrSpecShouldEndBeforeTheNextAddress() {
+        String[][] expectations = {
+            // an address as the display name
+            {"bob@d.tld <alice@e.tld>", "bob@d.tld <alice@e.tld>"},
+            {"bob@d.tld<alice@e.tld>, c@d", "bob@d.tld <alice@e.tld> | <c@d>"},
+            {"bob@d.tld (x) <alice@e.tld>", "bob@d.tld <alice@e.tld>"},
+            {"T: bob@d.tld <alice@e.tld>, c@d; e@f", "T:{bob@d.tld <alice@e.tld> | <c@d>} | <e@f>"},
+            {"bob@d.tld via List <list@x.org>, c@d", "bob@d.tld via List <list@x.org> | <c@d>"},
+            {"bob@d.tld =?utf-8?q?J=C3=A9?= <a@b>", "bob@d.tld J\u00e9 <a@b>"},
+            {"bob@d.tld [mailto:bob@d.tld] <a@b>", "bob@d.tld <a@b>"},
+            // unless the brackets hold no address
+            {"bob@d.tld <>, c@d", "<bob@d.tld> | <c@d>"},
+            {"bob@d.tld <", "<bob@d.tld>"},
+            {"bob@d.tld Bob < >", "<bob@d.tld>"},
+            // text that holds no address is no recipient
+            {"bob@d.tld Bob Smith, c@d", "<bob@d.tld> | <c@d>"},
+            {"bob@d.tld - Sales; c@d", "<bob@d.tld> | <c@d>"},
+            {"T: bob@d.tld Bob; c@d", "T:{<bob@d.tld>} | <c@d>"},
+            {"bob@d.tld [mailto:bob@d.tld], c@d, e@f", "<bob@d.tld> | <c@d> | <e@f>"},
+            {"bob@d.tld [x, c@d", "<bob@d.tld> | <c@d>"},
+            // a group after a missing comma
+            {"bob@d.tld T: c@d;, e@f", "<bob@d.tld> | T:{<c@d>} | <e@f>"},
+            {"bob@d.tld Jane Doe jane@d.tld", "<bob@d.tld> | <Jane Doe jane@d.tld>"},
+            // ";" as the separator
+            {"bob@d.tld; jane@d.tld, carol@d.tld", "<bob@d.tld> | <jane@d.tld> | <carol@d.tld>"},
+            {"Bob <bob@d.tld>; Jane <jane@d.tld>;", "Bob <bob@d.tld> | Jane <jane@d.tld>"},
+            {";; bob@d.tld ;", "<bob@d.tld>"},
+            {" ;c@d", "<c@d>"},
+            {"a@b, ;c@d", "<a@b> | <c@d>"},
+            {"\r\n ;\r\n (x) ; Jane <c@d> ; ;", "Jane <c@d>"},
+            {"Team: bob@d.tld; jane@d.tld", "Team:{<bob@d.tld>} | <jane@d.tld>"},
+            // a missing comma
+            {"bob@d.tld jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
+            {"bob@d.tld\r\n jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
+            {"bob@d.tld(x)jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
+            {"T: bob@d.tld jane@d.tld;", "T:{<bob@d.tld> | <jane@d.tld>}"},
+            {"bob@[1.2.3.4] jane@d.tld", "<bob@[1.2.3.4]> | <jane@d.tld>"},
+            // a second "@": one invalid address, not a valid-looking one
+            {"bob@corp.com@evil.com, c@d", "<bob@corp.com@evil.com> | <c@d>"},
+            {"bob@corp.com @evil.com", "<bob@corp.com@evil.com>"},
+            {"bob@corp.com(x)@ evil.com", "<bob@corp.com@evil.com>"},
+            {"bob@@corp.com; c@d", "<bob@@corp.com> | <c@d>"},
+            {"T: a@b@c d@e;", "T:{<a@b@c> | <d@e>}"},
+            {"a@b@c <x@y>", "a@b@c <x@y>"},
+            // obs-domain, and the literals, are still one domain
+            {"bob@ d . (x) tld (y) , c@d", "<bob@d.tld> | <c@d>"},
+            {"bob@d .tld", "<bob@d.tld>"},
+            {"bob@d. tld", "<bob@d.tld>"},
+            {"a@[<b@c>;]", "<a@[<b@c>;]>"},
+        };
+        for (String[] expectation : expectations) {
+            Assert.assertEquals(expectation[0], expectation[1], describe(parser.parseAddressList(expectation[0])));
+        }
+    }
+
+    @Test
+    public void aSingleMailboxShouldEndBeforeTheNextAddress() {
+        for (String text : new String[] {"bob@d.tld; jane@d.tld", "bob@d.tld jane@d.tld", "bob@d.tld, jane@d.tld"}) {
+            Assert.assertEquals(text, "bob@d.tld", parser.parseMailbox(text).getAddress());
+            Assert.assertEquals(text, "bob@d.tld", ((Mailbox) parser.parseAddress(text)).getAddress());
+        }
+        Assert.assertEquals("corp.com@evil.com", parser.parseMailbox("bob@corp.com@evil.com").getDomain());
+        Mailbox named = parser.parseMailbox("bob@d.tld <alice@e.tld>");
+        Assert.assertEquals("alice@e.tld", named.getAddress());
+        Assert.assertEquals("bob@d.tld", named.getName());
+    }
+
+    @Test
+    public void anAddressAsTheDisplayNameShouldReadBackFromTheFormatter() {
+        Mailbox mailbox = parser.parseMailbox("bob@d.tld <alice@e.tld>");
+        AddressList again = parser.parseAddressList(AddressFormatter.DEFAULT.encode(mailbox));
+        Assert.assertEquals("bob@d.tld <alice@e.tld>", describe(again));
+    }
+
+    @Test(timeout = 20000)
+    public void parseAddressListShouldBeLinearOnAddressesWithoutSeparator() {
+        String[] units = {"a@b ", "a@b(", "a@b(x)", "a@b;", ";", "@", "@ ", "a@b@", "a@b @ ", "a@b@c ", "a@b<", "a@b <c@d>", "a@b .", "a@b. ", "a@[x ",
+            "a@[x <", "a@b [", "a@[\\[ ", "a@b\"", "a@b \"", "\"a\"@b ", "g:a@b ", "a a@b ", "a@b c ", "a@b [x] ", "a@b [x", "a@b [\\[ ", "a@b c:", "a@b c <", "a@b \"c\" ",
+            "a@b (c", " ;", "(x);", "(x", "a@b <>", "a@b c <> ", "<a@b ", "a@b:", "a@b ("};
+        for (String unit : units) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 100000; i++) {
+                sb.append(unit);
+            }
+            parser.parseAddressList(sb);
+        }
+    }
+
     @Test
     public void escapedDelimiterInAClosedDomainLiteralIsKept() throws Exception {
         String[] texts = {"a@[x\\,y]", "b <a@[x\\>y]>", "g: a@[x\\;y];", "<@[x\\,y]:a@b>"};
@@ -782,7 +889,7 @@ public class LenientAddressBuilderTest {
 
     @Test
     public void anUnclosedBracketShouldNotHideALaterDomainLiteral() {
-        AddressList list = parser.parseAddressList("a@b[x [y, c@[1.2.3.4]");
+        AddressList list = parser.parseAddressList("a@b[x .[y, c@[1.2.3.4]");
         Assert.assertEquals(2, list.size());
         Assert.assertEquals("[1.2.3.4]", ((Mailbox) list.get(1)).getDomain());
     }

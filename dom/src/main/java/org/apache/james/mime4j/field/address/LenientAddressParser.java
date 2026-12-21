@@ -66,6 +66,10 @@ public class LenientAddressParser implements AddressParser {
     // The mailboxes of a group: the delimiters every group passes to parseMailboxes, built once
     private static final BitSet GROUP_MAILBOX_DELIMITERS = union(COMMA_ONLY, SEMICOLON_ONLY);
     private static final BitSet GROUP_MAILBOX_STOP       = union(MAILBOX_STOP, GROUP_MAILBOX_DELIMITERS);
+    // What ends the domain of an address without angle brackets, whatever the delimiters of the caller
+    private static final BitSet ADDR_SPEC_DOMAIN_STOP    = RawFieldParser.Delimiters.of(COMMA, SEMICOLON, OPENING_BRACKET);
+    // What ends the text after such a domain: "@" and ":" too, another address or a group may follow
+    private static final BitSet ADDR_SPEC_TRAILER_STOP   = RawFieldParser.Delimiters.of(COMMA, SEMICOLON, OPENING_BRACKET, AT, COLON);
 
     /** The RFC 5322 specials but ".", which a plain (dot-atom) local part does not hold. */
     private static final String ADDRESS_SPECIALS       = "()<>[]:;@\\,\"";
@@ -116,24 +120,38 @@ public class LenientAddressParser implements AddressParser {
     }
 
     String parseDomain(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
-        return parseDomain(buf, cursor, delimiters, new UnclosedLiterals());
+        return parseDomain(buf, cursor, delimiters, new UnclosedLiterals(), false);
     }
 
+    /**
+     * @param endAtWhiteSpace whether white space or a comment ends the domain, unless it is next to a
+     *  "." (RFC 5322 obs-domain: <code>a . b</code> is <code>a.b</code>) or to a "@": the domain of
+     *  "a@b@c" is "b@c", which is invalid, rather than the valid-looking "b" that the sender did not
+     *  write alone. The cursor is then left on what follows them. When false, all the pieces up to a
+     *  delimiter are joined.
+     */
     private String parseDomain(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
-            final UnclosedLiterals unclosed) {
+            final UnclosedLiterals unclosed, final boolean endAtWhiteSpace) {
         // The common domain is one run: it is kept as a String, read from the bytes in one copy,
         // and a builder is created only when a second piece comes
         String first = null;
         StringBuilder dst = null;
+        boolean separated = false;
         while (!cursor.atEnd()) {
             char current = (char) (buf.byteAt(cursor.getPos()) & 0xff);
             if (delimiters != null && delimiters.get(current)) {
                 break;
             } else if (CharsetUtil.isWhitespace(current)) {
                 this.parser.skipWhiteSpace(buf, cursor);
+                separated = true;
             } else if (current == '(') {
                 this.parser.skipComment(buf, cursor);
+                separated = true;
+            } else if (endAtWhiteSpace && separated && first != null && current != '.' && current != AT
+                    && !endsWithDotOrAt(dst != null ? dst : first)) {
+                break;
             } else {
+                separated = false;
                 String literal = current == '[' && !unclosed.isUnclosed(cursor.getPos())
                     ? copyDomainLiteral(buf, cursor, unclosed)
                     : null;
@@ -152,6 +170,14 @@ public class LenientAddressParser implements AddressParser {
             }
         }
         return joined(first, dst);
+    }
+
+    private static boolean endsWithDotOrAt(final CharSequence text) {
+        if (text.length() == 0) {
+            return false;
+        }
+        char last = text.charAt(text.length() - 1);
+        return last == '.' || last == AT;
     }
 
     /**
@@ -229,7 +255,7 @@ public class LenientAddressParser implements AddressParser {
             } else {
                 break;
             }
-            String s = parseDomain(buf, cursor, stopSet, unclosed);
+            String s = parseDomain(buf, cursor, stopSet, unclosed, false);
             if (s != null && s.length() > 0) {
                 if (domains == null) {
                     domains = new ArrayList<String>();
@@ -318,7 +344,7 @@ public class LenientAddressParser implements AddressParser {
         String domain;
         if (current == AT) {
             cursor.updatePos(pos + 1);
-            domain = parseDomain(buf, cursor, CLOSING_BRACKET_ONLY, unclosed);
+            domain = parseDomain(buf, cursor, CLOSING_BRACKET_ONLY, unclosed, false);
             if (cursor.atEnd()) {
                 return createMailbox(openingText, domainList, localPart, domain);
             }
@@ -449,6 +475,74 @@ public class LenientAddressParser implements AddressParser {
         return localPart.length() > 0 ? new Mailbox(null, null, localPart, null) : null;
     }
 
+    /**
+     * Parses the localPart @ domain form, the cursor being on the "@" and <code>openingText</code> the
+     * value read from <code>start</code>. The domain ends where RFC 5322 ends it,
+     * but for a "@", see {@link #parseDomain}. The text after it is:
+     * <ul>
+     * <li>with the address, the display name of the angle address that ends it, as the sender should
+     *  have quoted it: "a@b &lt;c@d&gt;", "a@b via List &lt;c@d&gt;"</li>
+     * <li>left to the caller as the next address, when it holds one: "a@b c@d"</li>
+     * <li>skipped otherwise, not to make up a recipient: "a@b John", "a@b [mailto:a@b]"</li>
+     * </ul>
+     * The text left to the caller is read a second time by the next address, never more: the cost
+     * stays linear.
+     */
+    private Mailbox parseAddrSpec(final String openingText, final ByteSequence buf, final ParserCursor cursor,
+            final int start, final BitSet delimiters, final UnclosedLiterals unclosed) {
+        int pos = cursor.getPos();
+        // Without joined whitespace nor quoted string, parsing it as a local part gives the
+        // same text; a quoted string must be read again, as the opening text decodes one
+        // that looks like an encoded word, which RFC 2047 section 5 forbids in an addr-spec
+        String localPart = openingText.indexOf(' ') < 0 && !holdsQuote(buf, start, pos)
+            ? openingText
+            : parseLocalPart(buf, new ParserCursor(start, pos), null);
+        cursor.updatePos(pos + 1);
+        boolean known = delimiters == COMMA_ONLY || delimiters == GROUP_MAILBOX_DELIMITERS;
+        // The delimiters of the address lists and groups are already in the sets: no union for each address
+        String domain = parseDomain(buf, cursor, known ? ADDR_SPEC_DOMAIN_STOP : union(ADDR_SPEC_DOMAIN_STOP, delimiters),
+            unclosed, true);
+        if (cursor.atEnd() || isDelimiter(buf, cursor, delimiters)) {
+            return new Mailbox(null, null, localPart, domain);
+        }
+        skipBracketedText(buf, cursor, unclosed);
+        int trailerStart = cursor.getPos();
+        String trailer = this.parser.parseAddressValue(buf, cursor,
+            known ? ADDR_SPEC_TRAILER_STOP : union(ADDR_SPEC_TRAILER_STOP, delimiters));
+        if (!cursor.atEnd() && !isDelimiter(buf, cursor, delimiters)) {
+            int current = buf.byteAt(cursor.getPos());
+            if (current == OPENING_BRACKET) {
+                String address = localPart + '@' + domain;
+                Mailbox named = parseMailboxAddress(
+                    trailer.isEmpty() ? address : address + ' ' + trailer, buf, cursor, unclosed);
+                if (!named.getLocalPart().isEmpty() || named.getDomain() != null) {
+                    return named;
+                }
+                // "a@b <>": the only address is the one before
+            } else if (current == AT || current == COLON) {
+                cursor.updatePos(trailerStart);
+            }
+        }
+        return new Mailbox(null, null, localPart, domain);
+    }
+
+    private static boolean isDelimiter(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
+        return delimiters != null && delimiters.get(buf.byteAt(cursor.getPos()) & 0xff);
+    }
+
+    /** Skips the "[...]" that may follow an address, such as the "[mailto:a@b]" of Outlook. */
+    private void skipBracketedText(final ByteSequence buf, final ParserCursor cursor, final UnclosedLiterals unclosed) {
+        while (!cursor.atEnd() && buf.byteAt(cursor.getPos()) == '[' && !unclosed.isUnclosed(cursor.getPos())
+                && copyDomainLiteral(buf, cursor, unclosed) != null) {
+            this.parser.skipAllWhiteSpace(buf, cursor);
+        }
+    }
+
+    /**
+     * Parses one mailbox. The cursor is then at the end, on one of the <code>delimiters</code>, or on what
+     * ended the address: a ";" or a ",", or the start of a next address that no delimiter precedes
+     * ("a@b c@d"). A caller reading a list checks what the cursor is on before it skips it.
+     */
     public Mailbox parseMailbox(
             final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
         return parseMailbox(buf, cursor, delimiters, union(MAILBOX_STOP, delimiters), new UnclosedLiterals());
@@ -468,15 +562,7 @@ public class LenientAddressParser implements AddressParser {
             return parseMailboxAddress(openingText, buf, cursor, unclosed);
         } else if (current == AT) {
             // localPart @ domain form
-            // Without joined whitespace nor quoted string, parsing it as a local part gives the
-            // same text; a quoted string must be read again, as the opening text decodes one
-            // that looks like an encoded word, which RFC 2047 section 5 forbids in an addr-spec
-            String localPart = openingText.indexOf(' ') < 0 && !holdsQuote(buf, start, pos)
-                ? openingText
-                : parseLocalPart(buf, new ParserCursor(start, pos), null);
-            cursor.updatePos(pos + 1);
-            String domain = parseDomain(buf, cursor, delimiters, unclosed);
-            return new Mailbox(null, null, localPart, domain);
+            return parseAddrSpec(openingText, buf, cursor, start, delimiters, unclosed);
         } else {
             return createMailbox(openingText, buf, start, cursor.getPos());
         }
@@ -542,6 +628,11 @@ public class LenientAddressParser implements AddressParser {
         return parseGroup(raw, cursor);
     }
 
+    /**
+     * Parses one address. The cursor is then at the end, on one of the <code>delimiters</code>, or on what
+     * ended the address: a ";" or a ",", or the start of a next address that no delimiter precedes
+     * ("a@b c@d"). A caller reading a list checks what the cursor is on before it skips it.
+     */
     public Address parseAddress(
             final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
         return parseAddress(buf, cursor, delimiters, union(ADDRESS_STOP, delimiters), new UnclosedLiterals());
@@ -561,15 +652,7 @@ public class LenientAddressParser implements AddressParser {
             return parseMailboxAddress(openingText, buf, cursor, unclosed);
         } else if (current == AT) {
             // localPart @ domain form
-            // Without joined whitespace nor quoted string, parsing it as a local part gives the
-            // same text; a quoted string must be read again, as the opening text decodes one
-            // that looks like an encoded word, which RFC 2047 section 5 forbids in an addr-spec
-            String localPart = openingText.indexOf(' ') < 0 && !holdsQuote(buf, start, pos)
-                ? openingText
-                : parseLocalPart(buf, new ParserCursor(start, pos), null);
-            cursor.updatePos(pos + 1);
-            String domain = parseDomain(buf, cursor, delimiters, unclosed);
-            return new Mailbox(null, null, localPart, domain);
+            return parseAddrSpec(openingText, buf, cursor, start, delimiters, unclosed);
         } else if (current == COLON) {
             // group-name: localPart @ domain, name <localPart @ domain>; form
             cursor.updatePos(pos + 1);
@@ -596,10 +679,16 @@ public class LenientAddressParser implements AddressParser {
     public AddressList parseAddressList(final ByteSequence buf, final ParserCursor cursor) {
         List<Address> addresses = new ArrayList<Address>();
         UnclosedLiterals unclosed = new UnclosedLiterals();
-        while (!cursor.atEnd()) {
+        for (;;) {
+            // A separator is skipped whatever the white space and comments before it
+            this.parser.skipAllWhiteSpace(buf, cursor);
+            if (cursor.atEnd()) {
+                break;
+            }
             int pos = cursor.getPos();
             int current = (char) (buf.byteAt(pos) & 0xff);
-            if (current == COMMA) {
+            if (current == COMMA || current == SEMICOLON) {
+                // ";" too, the list separator of some senders: the one ending a group is read with it
                 cursor.updatePos(pos + 1);
             } else {
                 Address address = parseAddress(buf, cursor, COMMA_ONLY, ADDRESS_IN_LIST_STOP, unclosed);
