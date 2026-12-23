@@ -114,6 +114,22 @@ public final class MimeUtil {
     }
 
     /**
+     * The encoding that the body of a Content-Transfer-Encoding field names, in lower case and without the
+     * whitespace around it. Empty when it names none: a control character is not whitespace, a value that
+     * holds one is no encoding.
+     */
+    public static String parseTransferEncoding(String body) {
+        String encoding = CharsetUtil.trimWhitespace(body);
+        for (int i = 0; i < encoding.length(); i++) {
+            char c = encoding.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                return "";
+            }
+        }
+        return encoding.toLowerCase(Locale.US);
+    }
+
+    /**
      * Returns, whether the given transfer-encoding is "base64".
      */
     public static boolean isBase64Encoding(String pTransferEncoding) {

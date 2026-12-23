@@ -184,4 +184,32 @@ public class DefaultFieldBuilderTest extends TestCase {
         DefaultFieldBuilder next = new DefaultFieldBuilder(0);
         assertNotSame(array, next.getRaw().buffer());
     }
+
+    public void testControlCharacterOrLineBreakInTheNameShouldBeRejected() throws Exception {
+        for (String[] lines : new String[][] {
+            {"\001From: a\r\n"}, {"From\001: a\r\n"}, {"From\013: a\r\n"}, {"From\014 : a\r\n"}, {" \001 From: a\r\n"},
+            {"From\r\n", " : a\r\n"}, {"\rFrom: a\r\n"}}) {
+            assertRejected(lines);
+        }
+    }
+
+    public void testFieldStartingWithWhitespaceShouldBeRejected() throws Exception {
+        assertRejected(" From: a\r\n");
+        assertRejected("\tFrom: a\r\n", " b\r\n");
+        assertRejected(" \r\n", " From: a\r\n");
+    }
+
+    private static void assertRejected(String... lines) throws Exception {
+        DefaultFieldBuilder builder = new DefaultFieldBuilder(0);
+        builder.reset();
+        for (String line : lines) {
+            builder.append(line(line));
+        }
+        try {
+            builder.build();
+            fail("MimeException expected for " + java.util.Arrays.toString(lines));
+        } catch (MimeException expected) {
+            // expected
+        }
+    }
 }

@@ -194,4 +194,16 @@ public class FallbackBodyDescriptorBuilderTest extends TestCase {
         whitespace.addField(new RawField("Content-Type", " message / rfc822 \t"));
         assertEquals("message/rfc822", whitespace.build().getMimeType());
     }
+
+    public void testControlCharacterShouldNotBeTrimmedFromTheTransferEncoding() throws Exception {
+        FallbackBodyDescriptorBuilder builder = new FallbackBodyDescriptorBuilder();
+        builder.addField(new RawField("Content-Transfer-Encoding", "base64\u0001"));
+        assertEquals("7bit", builder.build().getTransferEncoding());
+        builder.addField(new RawField("Content-Transfer-Encoding", "quoted-printable"));
+        assertEquals("quoted-printable", builder.build().getTransferEncoding());
+
+        FallbackBodyDescriptorBuilder whitespace = new FallbackBodyDescriptorBuilder();
+        whitespace.addField(new RawField("Content-Transfer-Encoding", " Base64 \t"));
+        assertEquals("base64", whitespace.build().getTransferEncoding());
+    }
 }

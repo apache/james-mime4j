@@ -25,6 +25,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
 
@@ -369,4 +370,39 @@ public class MessageImplTest {
 
     }
 
+    private static Message parse(String text) throws IOException {
+        return new DefaultMessageBuilder().parseMessage(new ByteArrayInputStream(text.getBytes(StandardCharsets.ISO_8859_1)));
+    }
+
+    @Test
+    public void aFieldWithAnInvalidNameShouldBeSkipped() throws Exception {
+        for (String name : new String[] {"\001From:", "From\013:", "From\014 :", "From\r\n :"}) {
+            Message message = parse("From: a@b.c\r\n" + name + " d@e.f\r\nSubject: s\r\n\r\nbody");
+            Assert.assertEquals(name, 1, message.getHeader().getFields("From").size());
+            Assert.assertEquals(name, "a@b.c", message.getFrom().get(0).getAddress());
+            Assert.assertEquals(name, "s", message.getSubject());
+        }
+        Message multipart = parse("\001Content-Type: multipart/mixed; boundary=abc\r\n\r\n--abc\r\n\r\nx\r\n--abc--\r\n");
+        Assert.assertEquals("text/plain", multipart.getMimeType());
+        Assert.assertFalse(multipart.isMultipart());
+    }
+
+    @Test
+    public void aHeaderStartingWithWhitespaceShouldSkipItsFirstLine() throws Exception {
+        Message message = parse(" From: a@b.c\r\nSubject: s\r\n\r\nbody");
+        Assert.assertNull(message.getFrom());
+        Assert.assertEquals("s", message.getSubject());
+    }
+
+    @Test
+    public void aTransferEncodingWithAControlCharacterShouldBeIgnored() throws Exception {
+        for (String field : new String[] {"Content-Transfer-Encoding: base64\001", "Content-Transfer-Encoding\014: base64"}) {
+            Message message = parse(field + "\r\n\r\nYWJj");
+            Assert.assertEquals(field, "7bit", message.getContentTransferEncoding());
+            Assert.assertEquals(field, "YWJj", IOUtils.toString(((SingleBody) message.getBody()).getInputStream(), StandardCharsets.US_ASCII));
+            Message next = parse(field + "\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj");
+            Assert.assertEquals(field, "base64", next.getContentTransferEncoding());
+            Assert.assertEquals(field, "abc", IOUtils.toString(((SingleBody) next.getBody()).getInputStream(), StandardCharsets.US_ASCII));
+        }
+    }
 }
