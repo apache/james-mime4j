@@ -797,18 +797,24 @@ public class LenientAddressBuilderTest {
             {"bob@d.tld =?utf-8?q?J=C3=A9?= <a@b>", "bob@d.tld J\u00e9 <a@b>"},
             {"bob@d.tld [mailto:bob@d.tld] <a@b>", "bob@d.tld <a@b>"},
             // unless the brackets hold no address
-            {"bob@d.tld <>, c@d", "<bob@d.tld> | <c@d>"},
-            {"bob@d.tld <", "<bob@d.tld>"},
-            {"bob@d.tld Bob < >", "<bob@d.tld>"},
-            // text that holds no address is no recipient
-            {"bob@d.tld Bob Smith, c@d", "<bob@d.tld> | <c@d>"},
-            {"bob@d.tld - Sales; c@d", "<bob@d.tld> | <c@d>"},
-            {"T: bob@d.tld Bob; c@d", "T:{<bob@d.tld>} | <c@d>"},
-            {"bob@d.tld [mailto:bob@d.tld], c@d, e@f", "<bob@d.tld> | <c@d> | <e@f>"},
-            {"bob@d.tld [x, c@d", "<bob@d.tld> | <c@d>"},
+            {"bob@d.tld <>, c@d", "<bob@d.tld <>> | <c@d>"},
+            {"bob@d.tld <> jane@d.tld, c@d", "<bob@d.tld <> jane@d.tld> | <c@d>"},
+            {"T: bob@d.tld <> <jane@d.tld>; c@d", "T:{<bob@d.tld <> <jane@d.tld>>} | <c@d>"},
+            {"bob@d.tld <", "<bob@d.tld <>"},
+            {"bob@d.tld Bob < >", "<bob@d.tld Bob < >>"},
+            // any other text after the domain: one invalid address, not a valid-looking one
+            {"bob@d.tld Bob Smith, c@d", "<bob@d.tld Bob Smith> | <c@d>"},
+            {"bob@d.tld - Sales; c@d", "<bob@d.tld - Sales> | <c@d>"},
+            {"T: bob@d.tld Bob; c@d", "T:{<bob@d.tld Bob>} | <c@d>"},
+            {"bob@d.tld [mailto:bob@d.tld], c@d, e@f", "<bob@d.tld [mailto:bob@d.tld]> | <c@d> | <e@f>"},
+            {"bob@d.tld [x@e.tld]", "<bob@d.tld [x@e.tld]>"},
+            {"bob@d.tld e.tld", "<bob@d.tld e.tld>"},
+            {"bob@d.tld \"x, y\" (z) , c@d", "<bob@d.tld \"x, y\" (z)> | <c@d>"},
+            {"bob@d.tld =?utf-8?q?=0D=0AJ?=", "<bob@d.tld =?utf-8?q?=0D=0AJ?=>"},
+            {"bob@d.tld [x, c@d", "<bob@d.tld [x> | <c@d>"},
             // a group after a missing comma
-            {"bob@d.tld T: c@d;, e@f", "<bob@d.tld> | T:{<c@d>} | <e@f>"},
-            {"bob@d.tld Jane Doe jane@d.tld", "<bob@d.tld> | <Jane Doe jane@d.tld>"},
+            {"bob@d.tld T: c@d;, e@f", "<bob@d.tld T: c@d> | <e@f>"},
+            {"bob@d.tld Jane Doe jane@d.tld", "<bob@d.tld Jane Doe jane@d.tld>"},
             // ";" as the separator
             {"bob@d.tld; jane@d.tld, carol@d.tld", "<bob@d.tld> | <jane@d.tld> | <carol@d.tld>"},
             {"Bob <bob@d.tld>; Jane <jane@d.tld>;", "Bob <bob@d.tld> | Jane <jane@d.tld>"},
@@ -818,17 +824,19 @@ public class LenientAddressBuilderTest {
             {"\r\n ;\r\n (x) ; Jane <c@d> ; ;", "Jane <c@d>"},
             {"Team: bob@d.tld; jane@d.tld", "Team:{<bob@d.tld>} | <jane@d.tld>"},
             // a missing comma
-            {"bob@d.tld jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
-            {"bob@d.tld\r\n jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
-            {"bob@d.tld(x)jane@d.tld", "<bob@d.tld> | <jane@d.tld>"},
-            {"T: bob@d.tld jane@d.tld;", "T:{<bob@d.tld> | <jane@d.tld>}"},
-            {"bob@[1.2.3.4] jane@d.tld", "<bob@[1.2.3.4]> | <jane@d.tld>"},
+            {"bob@d.tld jane@d.tld", "<bob@d.tld jane@d.tld>"},
+            {"bob@d.tld\r\n jane@d.tld", "<bob@d.tld jane@d.tld>"},
+            {"bob@d.tld jane\r\n\t@d.tld\r\n , c@d", "<bob@d.tld jane\t@d.tld> | <c@d>"},
+            {"bob@d.tld jane@d.tld <c@d>", "bob@d.tld jane@d.tld <c@d>"},
+            {"bob@d.tld(x)jane@d.tld", "<bob@d.tld jane@d.tld>"},
+            {"T: bob@d.tld jane@d.tld;", "T:{<bob@d.tld jane@d.tld>}"},
+            {"bob@[1.2.3.4] jane@d.tld", "<bob@[1.2.3.4] jane@d.tld>"},
             // a second "@": one invalid address, not a valid-looking one
             {"bob@corp.com@evil.com, c@d", "<bob@corp.com@evil.com> | <c@d>"},
             {"bob@corp.com @evil.com", "<bob@corp.com@evil.com>"},
             {"bob@corp.com(x)@ evil.com", "<bob@corp.com@evil.com>"},
             {"bob@@corp.com; c@d", "<bob@@corp.com> | <c@d>"},
-            {"T: a@b@c d@e;", "T:{<a@b@c> | <d@e>}"},
+            {"T: a@b@c d@e;", "T:{<a@b@c d@e>}"},
             {"a@b@c <x@y>", "a@b@c <x@y>"},
             // obs-domain, and the literals, are still one domain
             {"bob@ d . (x) tld (y) , c@d", "<bob@d.tld> | <c@d>"},
@@ -843,14 +851,27 @@ public class LenientAddressBuilderTest {
 
     @Test
     public void aSingleMailboxShouldEndBeforeTheNextAddress() {
-        for (String text : new String[] {"bob@d.tld; jane@d.tld", "bob@d.tld jane@d.tld", "bob@d.tld, jane@d.tld"}) {
+        for (String text : new String[] {"bob@d.tld; jane@d.tld", "bob@d.tld, jane@d.tld"}) {
             Assert.assertEquals(text, "bob@d.tld", parser.parseMailbox(text).getAddress());
             Assert.assertEquals(text, "bob@d.tld", ((Mailbox) parser.parseAddress(text)).getAddress());
         }
         Assert.assertEquals("corp.com@evil.com", parser.parseMailbox("bob@corp.com@evil.com").getDomain());
+        Assert.assertEquals("d.tld jane@d.tld", parser.parseMailbox("bob@d.tld jane@d.tld").getDomain());
+        Assert.assertEquals("d.tld jane@d.tld", ((Mailbox) parser.parseAddress("bob@d.tld jane@d.tld")).getDomain());
         Mailbox named = parser.parseMailbox("bob@d.tld <alice@e.tld>");
         Assert.assertEquals("alice@e.tld", named.getAddress());
         Assert.assertEquals("bob@d.tld", named.getName());
+    }
+
+    @Test
+    public void anAddressFollowedByTextShouldBeWrittenAsOneAddress() {
+        for (String text : new String[] {"bob@d.tld jane@d.tld", "bob@d.tld(x)jane@d.tld", "bob@d.tld [a, b@c]", "bob@d.tld \"x, y@z\"",
+                "bob@d.tld T: c@d", "bob@d.tld <>"}) {
+            Mailbox mailbox = parser.parseMailbox(text);
+            AddressList again = parser.parseAddressList(AddressFormatter.DEFAULT.encode(mailbox));
+            Assert.assertEquals(text, 1, again.size());
+            Assert.assertTrue(text, ((Mailbox) again.get(0)).getDomain().startsWith("d.tld_"));
+        }
     }
 
     @Test
@@ -864,7 +885,7 @@ public class LenientAddressBuilderTest {
     public void parseAddressListShouldBeLinearOnAddressesWithoutSeparator() {
         String[] units = {"a@b ", "a@b(", "a@b(x)", "a@b;", ";", "@", "@ ", "a@b@", "a@b @ ", "a@b@c ", "a@b<", "a@b <c@d>", "a@b .", "a@b. ", "a@[x ",
             "a@[x <", "a@b [", "a@[\\[ ", "a@b\"", "a@b \"", "\"a\"@b ", "g:a@b ", "a a@b ", "a@b c ", "a@b [x] ", "a@b [x", "a@b [\\[ ", "a@b c:", "a@b c <", "a@b \"c\" ",
-            "a@b (c", " ;", "(x);", "(x", "a@b <>", "a@b c <> ", "<a@b ", "a@b:", "a@b ("};
+            "a@b (c", " ;", "(x);", "(x", "a@b <>", "a@b c <> ", "<a@b ", "a@b:", "a@b (", "a@b c, ", "a@b \"c, ", "a@b [c, ", "a@b [c], ", "a@b c \"d; ", "a@b <> <", "a@b <><c@d>, "};
         for (String unit : units) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < 100000; i++) {
