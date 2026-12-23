@@ -311,12 +311,20 @@ public class RawFieldParser {
             nameEnd--;
         }
         int nameStart = 0;
-        while (nameStart < nameEnd && (raw.byteAt(nameStart) == ' ' || raw.byteAt(nameStart) == '\t')) {
+        // Line breaks too, for a text given as a field: DefaultFieldBuilder rejects them in a message
+        while (nameStart < nameEnd && CharsetUtil.isWhitespace((char) (raw.byteAt(nameStart) & 0xff))) {
             nameStart++;
         }
         KnownFieldName known = knownFieldName(raw, nameStart, nameEnd);
         if (known != null) {
             return new RawField(raw, colon, known.name, known.lowerCase, null);
+        }
+        for (int i = nameStart; i < nameEnd; i++) {
+            byte b = raw.byteAt(i);
+            // Not the bytes from 0x80, negative: DefaultFieldBuilder rejects them in a message
+            if ((b >= 0 && b < 0x20) || b == 0x7f) {
+                throw new MimeException("MIME field name contains control characters: " + raw.toString());
+            }
         }
         String name = ContentUtil.decode(raw, nameStart, nameEnd - nameStart, StandardCharsets.UTF_8);
         return new RawField(raw, colon, name, null);

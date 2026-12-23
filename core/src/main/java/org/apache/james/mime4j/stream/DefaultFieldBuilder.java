@@ -26,6 +26,7 @@ import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.io.MaxHeaderLengthLimitException;
 import org.apache.james.mime4j.util.BufferRecycler;
 import org.apache.james.mime4j.util.ByteArrayBuffer;
+import org.apache.james.mime4j.util.CharsetUtil;
 import org.apache.james.mime4j.util.RecycledByteArrayBuffer;
 
 /**
@@ -117,6 +118,10 @@ public class DefaultFieldBuilder implements FieldBuilder {
             if (this.buf.byteAt(len - 1) == '\r') {
                 len --;
             }
+        }
+        if (len > 0 && CharsetUtil.isWhitespace((char) (this.buf.byteAt(0) & 0xff))) {
+            // Only the first line of a header can start a field with whitespace: it continues no field
+            throw new MimeException("Folded line without a MIME field to continue");
         }
         ByteArrayBuffer copy = new ByteArrayBuffer(this.buf.buffer(), len, false);
         RawField field = RawFieldParser.DEFAULT.parseField(copy);

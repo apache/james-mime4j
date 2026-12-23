@@ -125,7 +125,7 @@ class FallbackBodyDescriptorBuilder implements BodyDescriptorBuilder {
         if (name.equals("content-transfer-encoding") && transferEncoding == null) {
             String value = field.getBody();
             if (value != null) {
-                value = value.trim().toLowerCase(Locale.US);
+                value = MimeUtil.parseTransferEncoding(value);
                 if (value.length() > 0) {
                     transferEncoding = value;
                 }

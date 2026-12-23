@@ -22,6 +22,7 @@ package org.apache.james.mime4j.stream;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatCode;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThatThrownBy;
 
+import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.util.ByteSequence;
 import org.apache.james.mime4j.util.ContentUtil;
 import org.junit.Test;
@@ -194,5 +195,14 @@ public class RawFieldTest {
 
         field = RawFieldParser.DEFAULT.parseField(ContentUtil.encode("Subject:  abc"));
         Assert.assertEquals(" abc", field.getBody());
+    }
+
+    @Test
+    public void aControlCharacterShouldNotBeTrimmedFromTheName() throws Exception {
+        assertThatThrownBy(() -> new RawField("\u0001Subject", "value")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RawField("Subject\f", "value")).isInstanceOf(IllegalArgumentException.class);
+        for (String text : new String[] {"\u0001Subject: a", "Subject\f: a", "Subject\r\n : a", "Subject\u007f: a"}) {
+            assertThatThrownBy(() -> RawFieldParser.DEFAULT.parseField(ContentUtil.encode(text))).isInstanceOf(MimeException.class);
+        }
     }
 }
