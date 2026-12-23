@@ -174,8 +174,8 @@ public class EncoderUtil {
      * unchanged. From a domain literal, the dtext characters a lenient reader takes for the end
      * of the address (",", ";", "&lt;", "&gt;", "\"", "@") are dropped. From any other domain, such as the ones a lenient parser reads from
      * malformed addresses, the characters that would change the structure of the header (e.g. a
-     * "," adding recipients) are dropped. White space between two characters is written "_", which
-     * no host name holds: "a.b c" does not become the valid-looking "a.bc".
+     * "," adding recipients) are dropped. White space before a character is written "_", which
+     * no host name holds: "a.b c" and " a.b" do not become the valid-looking "a.bc" and "a.b".
      *
      * @param domain
      *            domain to encode.
@@ -196,7 +196,7 @@ public class EncoderUtil {
         for (int idx = 0; idx < domain.length(); idx++) {
             char ch = domain.charAt(idx);
             if (CharsetUtil.isWhitespace(ch)) {
-                separated = sb.length() > 0;
+                separated = true;
                 continue;
             }
             if (separated) {
