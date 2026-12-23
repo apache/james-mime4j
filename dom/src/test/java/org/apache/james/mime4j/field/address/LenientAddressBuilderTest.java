@@ -63,7 +63,7 @@ public class LenientAddressBuilderTest {
         ParserCursor cursor = new ParserCursor(0, s.length());
 
         Mailbox mailbox = parser.parseMailboxAddress(null, raw, cursor);
-        Assert.assertEquals("some one@somehost.somewhere.com", mailbox.getAddress());
+        Assert.assertEquals("some one@ some host . some where . com", mailbox.getAddress());
     }
 
     @Test
@@ -93,7 +93,7 @@ public class LenientAddressBuilderTest {
         ParserCursor cursor = new ParserCursor(0, s.length());
 
         Mailbox mailbox = parser.parseMailboxAddress(null, raw, cursor);
-        Assert.assertEquals("some  one@somehost.somewhere.com", mailbox.getAddress());
+        Assert.assertEquals("some  one@ some host . some where . com", mailbox.getAddress());
     }
 
     @Test
@@ -293,7 +293,7 @@ public class LenientAddressBuilderTest {
         Mailbox mailbox1 = parser.parseMailbox("John Doe <jdoe@machine(comment).  example>");
         Assert.assertEquals("John Doe", mailbox1.getName());
         Assert.assertEquals("jdoe", mailbox1.getLocalPart());
-        Assert.assertEquals("machine.example", mailbox1.getDomain());
+        Assert.assertEquals("machine. example", mailbox1.getDomain());
 
         Mailbox mailbox2 = parser.parseMailbox("Mary Smith \t    \t\t  <mary@example.net>");
         Assert.assertEquals("Mary Smith", mailbox2.getName());
@@ -502,7 +502,7 @@ public class LenientAddressBuilderTest {
         Mailbox mailbox1 = (Mailbox) addrList1.get(0);
         Assert.assertEquals("John Doe", mailbox1.getName());
         Assert.assertEquals("jdoe", mailbox1.getLocalPart());
-        Assert.assertEquals("machine.example", mailbox1.getDomain());
+        Assert.assertEquals("machine. example", mailbox1.getDomain());
 
         AddressList addrList2 = parser.parseAddressList("Mary Smith \t    \t\t  <mary@example.net>");
         Assert.assertEquals(1, addrList2.size());
@@ -538,7 +538,7 @@ public class LenientAddressBuilderTest {
 
         Assert.assertEquals("Jane Smith", mailbox1.getName());
         Assert.assertEquals("jane", mailbox1.getLocalPart());
-        Assert.assertEquals("example.net", mailbox1.getDomain());
+        Assert.assertEquals(" example . net", mailbox1.getDomain());
 
         Assert.assertEquals(" Jack \"Jackie\" Jones ", mailbox2.getName());
         Assert.assertEquals("jjones", mailbox2.getLocalPart());
@@ -748,7 +748,7 @@ public class LenientAddressBuilderTest {
         }
         AddressList list = parser.parseAddressList(sb);
         Assert.assertEquals(1, list.size());
-        Assert.assertEquals("b[x.[x.[x", ((Mailbox) list.get(0)).getDomain().substring(0, 9));
+        Assert.assertEquals("b[x .[x .[x", ((Mailbox) list.get(0)).getDomain().substring(0, 11));
     }
 
     @Test(timeout = 5000)
@@ -833,15 +833,30 @@ public class LenientAddressBuilderTest {
             {"bob@[1.2.3.4] jane@d.tld", "<bob@[1.2.3.4] jane@d.tld>"},
             // a second "@": one invalid address, not a valid-looking one
             {"bob@corp.com@evil.com, c@d", "<bob@corp.com@evil.com> | <c@d>"},
-            {"bob@corp.com @evil.com", "<bob@corp.com@evil.com>"},
-            {"bob@corp.com(x)@ evil.com", "<bob@corp.com@evil.com>"},
+            {"bob@corp.com @evil.com", "<bob@corp.com @evil.com>"},
+            {"bob@corp.com(x)@ evil.com", "<bob@corp.com@ evil.com>"},
             {"bob@@corp.com; c@d", "<bob@@corp.com> | <c@d>"},
             {"T: a@b@c d@e;", "T:{<a@b@c d@e>}"},
             {"a@b@c <x@y>", "a@b@c <x@y>"},
-            // obs-domain, and the literals, are still one domain
-            {"bob@ d . (x) tld (y) , c@d", "<bob@d.tld> | <c@d>"},
-            {"bob@d .tld", "<bob@d.tld>"},
-            {"bob@d. tld", "<bob@d.tld>"},
+            // white space in a domain, even around a dot (obs-domain): one invalid address
+            {"bob@ d.tld, c@d", "<bob@ d.tld> | <c@d>"},
+            {"bob@d .tld, c@d", "<bob@d .tld> | <c@d>"},
+            {"bob@d. tld", "<bob@d. tld>"},
+            {"bob@d.\r\n\ttld", "<bob@d. tld>"},
+            {"bob@d . tld <x@y>", "bob@d . tld <x@y>"},
+            {"<bob@corp.co m>, c@d", "<bob@corp.co m> | <c@d>"},
+            {"<bob@corp . com>", "<bob@corp . com>"},
+            {"<bob@corp.\r\n\t com>", "<bob@corp. com>"},
+            {"<bob@ corp.com>", "<bob@ corp.com>"},
+            {"<bob@corp.co (x) m>", "<bob@corp.co m>"},
+            {"T: Bob <bob@corp.co m>;", "T:{Bob <bob@corp.co m>}"},
+            {"<bob@[1.2.3.4] m>", "<bob@[1.2.3.4] m>"},
+            // but around the address, or a comment alone, it is still one domain
+            {"< bob @corp.com\r\n >", "<bob@corp.com>"},
+            {"<bob@corp.com (x) >", "<bob@corp.com>"},
+            {"<bob@corp(x).com>", "<bob@corp.com>"},
+            {"bob@d(x).tld (y) , c@d", "<bob@d.tld> | <c@d>"},
+            {"<@a . b:bob@corp.com>", "<bob@corp.com>"},
             {"a@[<b@c>;]", "<a@[<b@c>;]>"},
         };
         for (String[] expectation : expectations) {
@@ -871,6 +886,15 @@ public class LenientAddressBuilderTest {
             AddressList again = parser.parseAddressList(AddressFormatter.DEFAULT.encode(mailbox));
             Assert.assertEquals(text, 1, again.size());
             Assert.assertTrue(text, ((Mailbox) again.get(0)).getDomain().startsWith("d.tld_"));
+        }
+    }
+
+    @Test
+    public void whiteSpaceInADomainShouldNotBeWrittenAsAValidDomain() {
+        String[][] expectations = {{"<ceo@corp.co m>", "ceo@corp.co_m"}, {"<ceo@corp . com>", "ceo@corp_._com"},
+            {"<ceo@ corp.com>", "ceo@_corp.com"}, {"ceo@ corp.com", "ceo@_corp.com"}, {"ceo@corp. com", "ceo@corp._com"}};
+        for (String[] expectation : expectations) {
+            Assert.assertEquals(expectation[0], expectation[1], AddressFormatter.DEFAULT.encode(parser.parseMailbox(expectation[0])));
         }
     }
 
