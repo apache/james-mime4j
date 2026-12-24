@@ -366,9 +366,14 @@ public class EncoderUtilTest {
 
     @Test
     public void domainsThatWouldChangeTheHeaderShouldBeNeutralized() {
-        Assert.assertEquals("example.comotherexample.org", EncoderUtil.encodeAddressDomain("example.com, other@example.org"));
+        Assert.assertEquals("example.com_otherexample.org", EncoderUtil.encodeAddressDomain("example.com, other@example.org"));
         Assert.assertEquals("", EncoderUtil.encodeAddressDomain(",\u0000"));
-        Assert.assertEquals("ab", EncoderUtil.encodeAddressDomain("a b"));
+        Assert.assertEquals("a_b", EncoderUtil.encodeAddressDomain("a b"));
+        Assert.assertEquals("_a_b", EncoderUtil.encodeAddressDomain(" a \r\n\tb "));
+        Assert.assertEquals("a_", EncoderUtil.encodeAddressDomain("a <>"));
+        Assert.assertEquals("a", EncoderUtil.encodeAddressDomain("a "));
+        Assert.assertEquals("_a.b", EncoderUtil.encodeAddressDomain(" a.b"));
+        Assert.assertEquals("", EncoderUtil.encodeAddressDomain(" "));
         Assert.assertEquals("a", EncoderUtil.encodeAddressDomain("a>"));
     }
 

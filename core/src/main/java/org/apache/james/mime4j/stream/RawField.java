@@ -60,13 +60,14 @@ public final class RawField implements Field {
         }
         this.raw = raw;
         this.delimiterIdx = delimiterIdx;
-        this.name = name.trim();
+        this.name = name;
         this.nameLowerCase = nameLowerCase;
         this.body = body;
     }
 
     public RawField(String name, String body) {
-        this(null, -1, name, body);
+        // Only whitespace: a control character makes the name invalid
+        this(null, -1, name == null ? null : CharsetUtil.trimWhitespace(name), body);
 
         checkName(this.name);
         if (body != null) {
