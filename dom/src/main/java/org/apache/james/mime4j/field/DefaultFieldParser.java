@@ -40,10 +40,8 @@ import org.apache.james.mime4j.dom.field.MimeVersionField;
 import org.apache.james.mime4j.dom.field.ParsedField;
 import org.apache.james.mime4j.dom.field.UnstructuredField;
 import org.apache.james.mime4j.stream.Field;
-import org.apache.james.mime4j.stream.RawField;
 import org.apache.james.mime4j.stream.RawFieldParser;
 import org.apache.james.mime4j.util.ByteSequence;
-import org.apache.james.mime4j.util.ContentUtil;
 
 /**
  * Default (strict) implementation of the {@link FieldParser} interface. 
@@ -65,6 +63,9 @@ public class DefaultFieldParser extends DelegatingFieldParser {
      * Parses the given byte sequence and returns an instance of the {@link ParsedField} class. 
      * The type of the class returned depends on the field name; see {@link #parse(String)} for 
      * a table of field names and their corresponding classes.
+     * <p>
+     * The bytes are those of a received field: they are kept, and written as they are. A field built
+     * from a text is parsed with {@link #parse(String, DecodeMonitor)}.
      *
      * @param raw the bytes to parse.
      * @param monitor decoding monitor used while parsing/decoding.
@@ -103,18 +104,16 @@ public class DefaultFieldParser extends DelegatingFieldParser {
      *   <tr><td>{@link UnstructuredField}</td><td>Subject and others</td></tr>
      * </table>
      *
-     * @param rawStr the string to parse.
+     * @param rawStr the string to parse. Its line breaks are deleted, and the field is folded when it is written.
      * @return a parsed field.
-     * @throws MimeException if the raw string cannot be split into field name and body.
+     * @throws MimeException if the raw string cannot be split into a valid field name and a body.
      */
     public static ParsedField parse(
             final String rawStr,
             final DecodeMonitor monitor) throws MimeException {
-        ByteSequence raw = ContentUtil.encode(rawStr);
-        RawField rawField = RawFieldParser.DEFAULT.parseField(raw);
         // Do not retain the original raw representation as the field
         // may require folding
-        return PARSER.parse(rawField, monitor);
+        return PARSER.parse(fieldOf(rawStr), monitor);
     }
 
     public static ParsedField parse(final String rawStr) throws MimeException {

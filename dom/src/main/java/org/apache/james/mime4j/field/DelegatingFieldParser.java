@@ -23,10 +23,14 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
+import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.codec.DecodeMonitor;
 import org.apache.james.mime4j.dom.FieldParser;
 import org.apache.james.mime4j.dom.field.ParsedField;
 import org.apache.james.mime4j.stream.Field;
+import org.apache.james.mime4j.stream.RawField;
+import org.apache.james.mime4j.stream.RawFieldParser;
+import org.apache.james.mime4j.util.ContentUtil;
 
 public class DelegatingFieldParser implements FieldParser<ParsedField> {
 
@@ -62,6 +66,21 @@ public class DelegatingFieldParser implements FieldParser<ParsedField> {
             return defaultParser;
         }
         return field;
+    }
+
+    /**
+     * The field that a text such as "Subject: hello" stands for. Its raw form is not kept: the field
+     * is folded once written, and is always one field, as the line breaks of the text are deleted.
+     *
+     * @throws MimeException if the text holds no field name, or an invalid one.
+     */
+    static RawField fieldOf(final String text) throws MimeException {
+        RawField field = RawFieldParser.DEFAULT.parseField(ContentUtil.encode(text));
+        try {
+            return new RawField(field.getName(), field.getBody());
+        } catch (IllegalArgumentException e) {
+            throw new MimeException(e.getMessage(), e);
+        }
     }
 
     public ParsedField parse(final Field rawField, final DecodeMonitor monitor) {
