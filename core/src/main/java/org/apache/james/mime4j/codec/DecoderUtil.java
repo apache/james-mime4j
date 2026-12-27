@@ -62,34 +62,6 @@ public class DecoderUtil {
     }
 
     /**
-     * The decoded bytes of the adjacent encoded words of a same charset. Unlike a
-     * ByteArrayOutputStream, it is not synchronized and its content is turned into a String
-     * without being copied first.
-     */
-    private static final class ByteSink {
-        private byte[] buf = new byte[64];
-        private int len = 0;
-
-        void ensure(int extra) {
-            if (len + extra > buf.length) {
-                buf = Arrays.copyOf(buf, Math.max(buf.length * 2, len + extra));
-            }
-        }
-
-        void write(byte[] bytes) {
-            ensure(bytes.length);
-            System.arraycopy(bytes, 0, buf, len, bytes.length);
-            len += bytes.length;
-        }
-
-        String drainToString(Charset charset) {
-            String s = ContentUtil.toString(buf, 0, len, charset);
-            len = 0;
-            return s;
-        }
-    }
-
-    /**
      * Decodes a well-formed 'Q' encoded text, text[from, to), straight into <code>out</code>:
      * printable US-ASCII but blanks, '_' for a space, '=' followed by two hex digits. Anything
      * else (blanks, line breaks, controls, non US-ASCII chars, a malformed or truncated '=')
@@ -98,7 +70,7 @@ public class DecoderUtil {
      * the same bytes. The text is read once: the bytes are written past <code>out.len</code>,
      * which only moves once the whole text is decoded.
      */
-    private static boolean decodeQInto(String text, int from, int to, ByteSink out) {
+    private static boolean decodeQInto(String text, int from, int to, Decoded out) {
         // Q never decodes to more bytes than it reads
         out.ensure(to - from);
         final byte[] buf = out.buf;
@@ -145,7 +117,7 @@ public class DecoderUtil {
      * read once: the bytes are written past <code>out.len</code>, which only moves once the
      * whole text is decoded.
      */
-    private static boolean decodeBInto(String text, int from, int to, ByteSink out) {
+    private static boolean decodeBInto(String text, int from, int to, Decoded out) {
         final int n = to - from;
         if (n == 0 || (n & 3) != 0) {
             return false;
@@ -277,7 +249,7 @@ public class DecoderUtil {
     }
 
     static byte[] decodeByteAryB(String encodedText, DecodeMonitor monitor) throws UnsupportedEncodingException {
-        ByteSink sink = new ByteSink();
+        Decoded sink = new Decoded(encodedText.length(), encodedText.length());
         if (decodeBInto(encodedText, 0, encodedText.length(), sink)) {
             return Arrays.copyOf(sink.buf, sink.len);
         }
@@ -301,7 +273,7 @@ public class DecoderUtil {
     }
 
     static byte[] decodeByteAryQ(String encodedText, DecodeMonitor monitor) throws UnsupportedEncodingException {
-        ByteSink sink = new ByteSink();
+        Decoded sink = new Decoded(encodedText.length(), encodedText.length());
         if (decodeQInto(encodedText, 0, encodedText.length(), sink)) {
             return Arrays.copyOf(sink.buf, sink.len);
         }
@@ -384,7 +356,6 @@ public class DecoderUtil {
             return body;
         }
 
-        ByteSink out = null;
         Decoded result = null;
         int position = 0;
         String mimeCharset ="";
@@ -395,7 +366,7 @@ public class DecoderUtil {
         while (position < body.length()) {
             int startPattern = body.indexOf("=?", position);
             if (startPattern < 0) {
-                result.drain(out, charset);
+                result.drain(charset);
                 result.append(body, position, body.length());
                 break;
             }
@@ -412,22 +383,21 @@ public class DecoderUtil {
                 // Invalid pattern. The three searches only move forward with startPattern, so a later
                 // "=?" cannot complete an encoded word either: copy the rest instead of searching again
                 // from each "=?", which is quadratic.
-                result.drain(out, charset);
+                result.drain(charset);
                 result.append(body, position, body.length());
                 break;
             }
             if (result == null) {
                 // allocated once a word is complete: a value with none returns as it is
-                result = new Decoded(body.length());
-                out = new ByteSink();
+                result = new Decoded(body.length(), body.length() - startPattern);
             }
             if (encodingEnd == encodedTextEnd) {
-                result.drain(out, charset);
+                result.drain(charset);
                 result.append(body, position, Math.min(encodedTextEnd + 2, body.length()));
                 position = encodedTextEnd +2;
             } else {
                 if (startPattern > position && (position == 0 || !isWhitespace(body, position, startPattern))) {
-                    result.drain(out, charset);
+                    result.drain(charset);
                     result.append(body, position, startPattern);
                 }
                 final int charsetStart = startPattern + 2;
@@ -438,12 +408,12 @@ public class DecoderUtil {
                 final int encodedTextStart = encodingEnd + 1;
 
                 if (!sameCharset) {
-                    result.drain(out, charset);
+                    result.drain(charset);
                     charset = null;
                 }
 
                 if (!encoding.isEmpty() && !curEncoding.equals(encoding)){
-                    result.drain(out, charset);
+                    result.drain(charset);
                 }
 
                 mimeCharset=mimeCurCharset;
@@ -457,15 +427,15 @@ public class DecoderUtil {
                 if (charset == null) {
                     charset = lookupCharset(mimeCurCharset, fallback, charsetOverrides);
                 }
-                if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, out)) {
+                if (!tryDecodeEncodedWord(mimeCurCharset, charset, curEncoding, body, encodedTextStart, encodedTextEnd, monitor, result)) {
                     // the words decoded before it come first
-                    result.drain(out, charset);
+                    result.drain(charset);
                     result.append(body, startPattern, encodedTextEnd + 2);
                 }
                 position = encodedTextEnd + 2;
             }
         }
-        result.drain(out, charset);
+        result.drain(charset);
 
         return result.toString();
     }
@@ -502,24 +472,48 @@ public class DecoderUtil {
     }
 
     /**
-     * The decoded value. A value that is one run of words of one charset, the common encoded
-     * Subject or display name, is drained once and nothing else is appended: it is kept as that
-     * String, with no builder to copy it into and out of. A builder is created on the first other
-     * append.
+     * The decoded value, and before it the decoded bytes of the adjacent encoded words of a same
+     * charset: they are turned into a String together, without being copied first.
+     * <p>
+     * A value that is one run of words of one charset, the common encoded Subject or display name,
+     * is drained once and nothing else is appended: it is kept as that String, with no builder to
+     * copy it into and out of. A builder is created on the first other append.
      */
     private static final class Decoded {
         private final int capacity;
         private String single;
         private StringBuilder sb;
 
-        Decoded(int capacity) {
+        private byte[] buf;
+        private int len = 0;
+
+        /**
+         * @param capacity the length of the encoded value
+         * @param encodedLength the chars from the first word: the words do not decode to more
+         *   bytes than they have chars, so the array does not grow
+         */
+        Decoded(int capacity, int encodedLength) {
             this.capacity = capacity;
+            this.buf = new byte[encodedLength];
         }
 
-        // out only holds bytes of words whose charset is the given one: decodeEncodedWords drains it when the name changes
-        void drain(ByteSink out, Charset charset) {
-            if (0 < out.len) {
-                String text = out.drainToString(charset);
+        void ensure(int extra) {
+            if (len + extra > buf.length) {
+                buf = Arrays.copyOf(buf, Math.max(buf.length * 2, len + extra));
+            }
+        }
+
+        void write(byte[] bytes) {
+            ensure(bytes.length);
+            System.arraycopy(bytes, 0, buf, len, bytes.length);
+            len += bytes.length;
+        }
+
+        // The bytes are those of words whose charset is the given one: decodeEncodedWords drains them when the name changes
+        void drain(Charset charset) {
+            if (0 < len) {
+                String text = ContentUtil.toString(buf, 0, len, charset);
+                len = 0;
                 if (sb == null && single == null) {
                     single = text;
                 } else {
@@ -563,7 +557,7 @@ public class DecoderUtil {
             final int from,
             final int to,
             final DecodeMonitor monitor,
-            final ByteSink out) {
+            final Decoded out) {
         if (charset == null) {
             monitor(monitor, mimeCharset, encoding, body.substring(from, to), "leaving word encoded",
                     "Mime charser '", mimeCharset, "' doesn't have a corresponding Java charset");
