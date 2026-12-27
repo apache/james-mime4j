@@ -29,7 +29,6 @@ import org.apache.james.mime4j.util.RecycledByteArrayBuffer;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 
 /**
  * Stream that constrains itself to a single MIME body part.
@@ -39,6 +38,7 @@ import java.nio.ByteOrder;
 public class MimeBoundaryInputStream extends LineReaderInputStream {
 
     private final byte[] boundary;
+    private final ByteBuffer boundaryLongs;
     private final boolean boundaryHasLf;
     private final boolean strict;
 
@@ -107,6 +107,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         for (int i = 0; i < boundaryBytes.length(); i++) {
             this.boundary[i + 2] = boundaryBytes.byteAt(i);
         }
+        this.boundaryLongs = BufferedLineReaderInputStream.longs(this.boundary);
         boolean hasLf = false;
         for (byte b : this.boundary) {
             hasLf |= b == '\n';
@@ -328,13 +329,16 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
     private static final boolean FAST_LONG_READS = !System.getProperty("java.specification.version", "1.8").startsWith("1.");
 
     /**
-     * The number of equal bytes at the start of a[aOff, aOff + n) and b[bOff, bOff + n). The
+     * The number of equal bytes at the start of a[aOff, aOff + n) and b[bOff, bOff + n), arrays given
+     * by their {@link BufferedLineReaderInputStream#longs(byte[])}. The
      * first 16 bytes are compared one by one: an ordinary line differs from the delimiter at
      * once. A longer stretch, such as a line of dashes against a boundary of dashes, is compared
      * eight bytes at a time where the JDK reads a long at once: Arrays#mismatch would do it, but
      * it is Java 9.
      */
-    static int commonPrefixLength(byte[] a, int aOff, byte[] b, int bOff, int n) {
+    static int commonPrefixLength(ByteBuffer aLongs, int aOff, ByteBuffer bLongs, int bOff, int n) {
+        final byte[] a = aLongs.array();
+        final byte[] b = bLongs.array();
         int k = 0;
         int head = Math.min(n, 16);
         while (k < head && a[aOff + k] == b[bOff + k]) {
@@ -344,10 +348,8 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
             return k;
         }
         if (FAST_LONG_READS && n - k >= 8) {
-            ByteBuffer x = ByteBuffer.wrap(a).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer y = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
             for (; k <= n - 8; k += 8) {
-                long diff = x.getLong(aOff + k) ^ y.getLong(bOff + k);
+                long diff = aLongs.getLong(aOff + k) ^ bLongs.getLong(bOff + k);
                 if (diff != 0) {
                     // little endian: the lowest set bit is in the first byte that differs
                     return k + (Long.numberOfTrailingZeros(diff) >>> 3);
@@ -382,12 +384,10 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
             if (searchAtLineStart) {
                 // On the backing array with locals: [searchPos, end) lies in [pos, limit), checked
                 // above, so the range tests of byteAt and a field write per byte are not needed
-                final byte[] buf = buffer.buf();
-                final byte[] delim = boundary;
                 final int m = matched;
                 int cur = searchPos + m;
-                final int n = Math.min(delim.length - m, end - cur);
-                int k = commonPrefixLength(buf, cur, delim, m, n);
+                final int n = Math.min(boundary.length - m, end - cur);
+                int k = commonPrefixLength(buffer.longs(), cur, boundaryLongs, m, n);
                 matched = m + k;
                 cur += k;
                 if (matched < boundary.length) {
@@ -427,7 +427,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                 matched = 0;
             }
             // Every delimiter starts with '-': skip the line starts that do not
-            int lf = BufferedLineReaderInputStream.indexOfLfDash(buffer.buf(), lfFrom, end);
+            int lf = BufferedLineReaderInputStream.indexOfLfDash(buffer.longs(), lfFrom, end);
             if (lf == -1) {
                 searchPos = end;
                 // The byte after a final LF is not known yet: test that line start on the next fill

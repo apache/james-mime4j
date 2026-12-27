@@ -232,7 +232,7 @@ public class BufferedLineReaderInputStreamTest {
                     break;
                 }
             }
-            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOf(buffer, b, from, to));
+            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOf(BufferedLineReaderInputStream.longs(buffer), b, from, to));
         }
     }
 
@@ -255,7 +255,7 @@ public class BufferedLineReaderInputStreamTest {
                     break;
                 }
             }
-            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOfLfDash(buffer, from, to));
+            Assert.assertEquals(expected, BufferedLineReaderInputStream.indexOfLfDash(BufferedLineReaderInputStream.longs(buffer), from, to));
         }
     }
 }
