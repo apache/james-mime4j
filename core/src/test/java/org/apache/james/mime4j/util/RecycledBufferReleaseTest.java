@@ -19,6 +19,15 @@
 
 package org.apache.james.mime4j.util;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.apache.commons.io.IOUtils;
+import org.apache.james.mime4j.codec.Base64InputStream;
+import org.apache.james.mime4j.codec.QuotedPrintableInputStream;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -76,5 +85,61 @@ public class RecycledBufferReleaseTest {
         Assert.assertNotSame(recycled, buffer.buffer());
         Assert.assertEquals("ab", buffer.toString());
         Assert.assertEquals(0, recycled[0]);
+    }
+
+    @Test
+    public void aBufferUsedOnAnotherThreadShouldNotTouchTheRecycler() throws Exception {
+        BufferRecycler recycler = new BufferRecycler();
+        byte[] pooled = new byte[100000];
+        recycler.releaseByteBuffer(0, pooled);
+        RecycledByteArrayBuffer buffer = new RecycledByteArrayBuffer(recycler, new byte[] {'a'}, true);
+        runOnAnotherThread(() -> {
+            buffer.append(new byte[50000], 0, 50000);
+            Assert.assertEquals('a', buffer.byteAt(0));
+            Assert.assertEquals(50001, buffer.length());
+            buffer.release();
+        });
+        Assert.assertEquals(0, buffer.capacity());
+        Assert.assertEquals(1, recycler._byteBuffers[0].size());
+        Assert.assertSame(pooled, recycler._byteBuffers[0].get(0));
+    }
+
+    @Test
+    public void decodersClosedOnAnotherThreadShouldNotTouchTheRecyclerOfTheirCreator() throws Exception {
+        byte[] encoded = new byte[20000];
+        Arrays.fill(encoded, (byte) ' ');
+        encoded[encoded.length - 1] = 'x';
+        InputStream quotedPrintable = new QuotedPrintableInputStream(new ByteArrayInputStream(encoded));
+        InputStream base64 = new Base64InputStream(new ByteArrayInputStream("YWJj".getBytes(StandardCharsets.US_ASCII)));
+        int qpBuffers = QuotedPrintableInputStream.getBufferRecycler()._byteBuffers[0].size();
+        int base64Buffers = Base64InputStream.getBufferRecycler()._byteBuffers[0].size();
+        runOnAnotherThread(() -> {
+            Assert.assertEquals(encoded.length, IOUtils.toByteArray(quotedPrintable).length);
+            Assert.assertEquals("abc", IOUtils.toString(base64, StandardCharsets.US_ASCII));
+            quotedPrintable.close();
+            base64.close();
+        });
+        Assert.assertEquals(qpBuffers, QuotedPrintableInputStream.getBufferRecycler()._byteBuffers[0].size());
+        Assert.assertEquals(base64Buffers, Base64InputStream.getBufferRecycler()._byteBuffers[0].size());
+    }
+
+    private interface Task {
+        void run() throws Exception;
+    }
+
+    private static void runOnAnotherThread(Task task) throws Exception {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try {
+                task.run();
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        thread.start();
+        thread.join();
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
     }
 }

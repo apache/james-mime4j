@@ -62,8 +62,6 @@ public class DefaultFieldBuilder implements FieldBuilder {
     private static final int BUFFER_CAPACITY = 4096;
 
     private RecycledByteArrayBuffer buf;
-    // The recycler buf came from: that of the thread that took it
-    private BufferRecycler recycler;
     private boolean released;
     private final int maxlen;
     private int measuredLength;
@@ -74,8 +72,7 @@ public class DefaultFieldBuilder implements FieldBuilder {
     }
 
     private void takeBuffer() {
-        this.recycler = getBufferRecycler();
-        this.buf = new RecycledByteArrayBuffer(this.recycler, BUFFER_CAPACITY);
+        this.buf = new RecycledByteArrayBuffer(getBufferRecycler(), BUFFER_CAPACITY);
     }
 
     public void reset() {
@@ -148,12 +145,7 @@ public class DefaultFieldBuilder implements FieldBuilder {
      */
     public void release() {
         this.released = true;
-        SoftReference<BufferRecycler> ref = _recyclerRef.get();
-        if (ref != null && ref.get() == this.recycler) {
-            this.buf.release();
-        } else {
-            this.buf.discard();
-        }
+        this.buf.release();
     }
 
 }
