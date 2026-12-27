@@ -65,7 +65,12 @@ public class ContentLanguageFieldLenientImpl extends AbstractField implements Co
         RawFieldParser parser = RawFieldParser.DEFAULT;
         ParserCursor cursor = new ParserCursor(pos, buf.length());
         for (;;) {
+            int from = cursor.getPos();
             String token = parser.parseToken(buf, cursor, DELIM);
+            if (token.indexOf('-') != -1 && hasComment(buf, from, cursor.getPos())) {
+                // A comment may stand next to the "-" of a tag, as the strict parser accepts it
+                token = token.replace(" -", "-").replace("- ", "-");
+            }
             if (token.length() > 0) {
                 languages.add(token);
             }
@@ -78,6 +83,15 @@ public class ContentLanguageFieldLenientImpl extends AbstractField implements Co
                 }
             }
         }
+    }
+
+    private static boolean hasComment(final ByteSequence buf, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (buf.byteAt(i) == '(') {
+                return true;
+            }
+        }
+        return false;
     }
 
     public List<String> getLanguages() {

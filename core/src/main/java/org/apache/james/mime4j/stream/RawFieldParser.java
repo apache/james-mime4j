@@ -414,7 +414,8 @@ public class RawFieldParser {
 
     /**
      * Extracts from the sequence of bytes a token terminated with any of the given delimiters
-     * discarding semantically insignificant whitespace characters and comments.
+     * discarding semantically insignificant whitespace characters and comments. The words that
+     * whitespace or a comment separates are joined with one space.
      *
      * @param buf buffer with the sequence of bytes to be parsed
      * @param cursor defines the bounds and current position of the buffer
@@ -440,6 +441,8 @@ public class RawFieldParser {
                 whitespace = true;
             } else if (current == '(') {
                 skipComment(buf, cursor);
+                // RFC 2045 and RFC 5322: a comment stands between two tokens, never inside one
+                whitespace = true;
             } else if (first == null) {
                 first = copyRun(buf, cursor, delimiters, null, false);
                 whitespace = false;

@@ -172,7 +172,8 @@ public class RawFieldParserTest {
         ByteSequence raw = ContentUtil.encode(s);
         ParserCursor cursor = new ParserCursor(0, s.length());
         String result = parser.parseToken(raw, cursor, RawFieldParser.INIT_BITSET(';'));
-        Assert.assertEquals("stuff and some more stuff", result);
+        // a comment separates two words, as white space does
+        Assert.assertEquals("stuff and some mo re stuff", result);
     }
 
     @Test
@@ -455,7 +456,7 @@ public class RawFieldParserTest {
         ParserCursor cursor = new ParserCursor(0, buf.length());
         RawBody body = parser.parseRawBody(buf, cursor);
         org.junit.Assert.assertNotNull(body);
-        org.junit.Assert.assertEquals("text/plain", body.getValue());
+        org.junit.Assert.assertEquals("text/ plain", body.getValue());
         List<NameValuePair> params = body.getParams();
         org.junit.Assert.assertEquals(2, params.size());
         org.junit.Assert.assertEquals("charset", params.get(0).getName());

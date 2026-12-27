@@ -33,6 +33,7 @@ import org.apache.james.mime4j.stream.RawBody;
 import org.apache.james.mime4j.stream.RawField;
 import org.apache.james.mime4j.stream.RawFieldParser;
 import org.apache.james.mime4j.util.CharsetUtil;
+import org.apache.james.mime4j.util.MimeUtil;
 
 /**
  * Represents a <code>Content-Type</code> field.
@@ -121,8 +122,9 @@ public class ContentTypeFieldLenientImpl extends AbstractField implements Conten
             boolean valid = false;
             if (index != -1) {
                 type = CharsetUtil.trimWhitespace(main.substring(0, index));
-                subtype = CharsetUtil.trimWhitespace(main.substring(index + 1));
-                if (type.length() > 0 && subtype.length() > 0) {
+                // As the strict parser: what follows the subtype, such as parameters with no ";" before them, is ignored
+                subtype = MimeUtil.leadingToken(CharsetUtil.trimWhitespace(main.substring(index + 1)));
+                if (type.length() > 0 && MimeUtil.leadingToken(type).length() == type.length() && subtype.length() > 0) {
                     main = type + "/" + subtype;
                     valid = true;
                 }

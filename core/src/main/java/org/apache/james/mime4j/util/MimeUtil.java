@@ -106,6 +106,29 @@ public final class MimeUtil {
         return pMimeType != null  &&  pMimeType.equalsIgnoreCase("message/rfc822");
     }
 
+    /** What ends an RFC 2045 token: the tspecials and white space, as bits, up to 63 then up to 127. */
+    private static final long[] TOKEN_END = new long[2];
+    static {
+        for (char c : "()<>@,;:\\\"/[]?= \t\r\n".toCharArray()) {
+            TOKEN_END[c >> 6] |= 1L << c;
+        }
+    }
+
+    /**
+     * The RFC 2045 token that starts the text, up to the first white space or tspecial: the empty
+     * string when there is none. As the strict Content-Type parser does, this accepts the control
+     * and non-ASCII characters that RFC 2045 excludes from a token.
+     */
+    public static String leadingToken(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 128 && (TOKEN_END[c >> 6] & 1L << c) != 0) {
+                return text.substring(0, i);
+            }
+        }
+        return text;
+    }
+
     /**
      * Return true, if the given MIME type indicates a multipart entity.
      */
