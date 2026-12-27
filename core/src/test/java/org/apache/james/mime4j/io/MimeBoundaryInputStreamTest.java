@@ -509,7 +509,8 @@ public class MimeBoundaryInputStreamTest {
             while (expected < n && a[aOff + expected] == b[bOff + expected]) {
                 expected++;
             }
-            Assert.assertEquals(expected, MimeBoundaryInputStream.commonPrefixLength(a, aOff, b, bOff, n));
+            Assert.assertEquals(expected, MimeBoundaryInputStream.commonPrefixLength(
+                BufferedLineReaderInputStream.longs(a), aOff, BufferedLineReaderInputStream.longs(b), bOff, n));
         }
     }
 

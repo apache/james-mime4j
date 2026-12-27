@@ -49,11 +49,14 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
     }
 
     private static final byte[] EMPTY_BYTES = new byte[0];
+    private static final ByteBuffer EMPTY_LONGS = longs(EMPTY_BYTES);
 
     private boolean truncated;
     private boolean released;
 
     private byte[] buffer;
+    // buffer as longs, for the scans: made once per array, a view per scan would only be free when the JIT removes it
+    private ByteBuffer longs;
     // the last line read may hold a CR that does not end it
     private boolean bareCr;
     private int bufpos;
@@ -75,7 +78,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
             throw new IllegalArgumentException("Buffer size may not be negative or zero");
         }
         BufferRecycler bufferRecycler = getBufferRecycler();
-        this.buffer = bufferRecycler.allocByteBuffer(0, buffersize);
+        setBuffer(bufferRecycler.allocByteBuffer(0, buffersize));
         this.bufpos = 0;
         this.buflen = 0;
         this.maxLineLen = maxLineLen;
@@ -95,7 +98,17 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         if (len > 0) {
             System.arraycopy(this.buffer, this.bufpos, newbuffer, this.bufpos, len);
         }
+        setBuffer(newbuffer);
+    }
+
+    private void setBuffer(byte[] newbuffer) {
         this.buffer = newbuffer;
+        this.longs = longs(newbuffer);
+    }
+
+    /** The view of an array that {@link #indexOf(ByteBuffer, byte, int, int)} and the like read. */
+    static ByteBuffer longs(byte[] array) {
+        return ByteBuffer.wrap(array).order(ByteOrder.LITTLE_ENDIAN);
     }
 
     public void ensureCapacity(int len) {
@@ -153,6 +166,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         bufferRecycler.releaseIntBuffer(shiftTable);
         // The arrays may now be handed to another stream: never read nor write them again
         this.buffer = EMPTY_BYTES;
+        this.longs = EMPTY_LONGS;
         // No new table: a released stream searches nothing (see indexOf)
         this.shiftTable = null;
         this.cachedShiftPattern = null;
@@ -338,7 +352,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         if (off < this.bufpos || len < 0 || off + len > this.buflen) {
             throw new IndexOutOfBoundsException();
         }
-        return indexOf(this.buffer, b, off, off + len);
+        return indexOf(this.longs, b, off, off + len);
     }
 
     private static final boolean FAST_LONG_READS = !System.getProperty("java.specification.version", "1.8").startsWith("1.");
@@ -346,19 +360,18 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
     private static final long HIGH_BITS = 0x8080808080808080L;
 
     /**
-     * The index of the first b in buffer[from, to), or -1. A long stretch is scanned eight
+     * The index of the first b in [from, to) of an array given by its {@link #longs(byte[])}, or -1. A long stretch is scanned eight
      * bytes at a time where the JDK reads a long at once (Java 9 and later): the bytes equal
      * to b become zero bytes, and the "has a zero byte" test finds the first of them. Bytes
      * after a zero byte may test as zero too, but never the bytes before it, so the index
      * returned is exact.
      */
-    static int indexOf(byte[] buffer, byte b, int from, int to) {
+    static int indexOf(ByteBuffer longs, byte b, int from, int to) {
         int i = from;
         if (FAST_LONG_READS && to - from >= 16) {
             final long pattern = (b & 0xffL) * LOW_BITS;
-            final ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
             for (; i <= to - 8; i += 8) {
-                long x = bb.getLong(i) ^ pattern;
+                long x = longs.getLong(i) ^ pattern;
                 long t = (x - LOW_BITS) & ~x & HIGH_BITS;
                 if (t != 0) {
                     // little endian: the lowest set bit is in the first matching byte
@@ -366,6 +379,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
                 }
             }
         }
+        final byte[] buffer = longs.array();
         for (; i < to; i++) {
             if (buffer[i] == b) {
                 return i;
@@ -397,7 +411,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         // the first CR: the usual line has one, right before its LF
         int cr = -1;
         if (FAST_LONG_READS && len >= 16) {
-            final ByteBuffer longs = ByteBuffer.wrap(this.buffer).order(ByteOrder.LITTLE_ENDIAN);
+            final ByteBuffer longs = this.longs;
             for (; i <= to - 8; i += 8) {
                 long x = longs.getLong(i);
                 long lf = x ^ LF_BYTES;
@@ -442,30 +456,30 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
 
     /**
      * The 0x80 bits of the zero bytes of x, and no other bit: unlike the test of
-     * {@link #indexOf(byte[], byte, int, int)}, a byte after a zero byte is not flagged.
+     * {@link #indexOf(ByteBuffer, byte, int, int)}, a byte after a zero byte is not flagged.
      */
     private static long zeroBytes(long x) {
         return ~(((x & SEVEN_BITS) + SEVEN_BITS) | x | SEVEN_BITS);
     }
 
     /**
-     * The index of the first LF of buffer[from, to - 1) followed by '-', or -1: the line starts
+     * The index of the first LF of [from, to - 1) followed by '-', or -1: the line starts
      * that may begin a MIME delimiter. Eight positions are tested per turn where the JDK reads a
      * long at once (Java 9 and later): the LFs of the word at i and the dashes of the word at
      * i + 1 become zero bytes, and a position holding both is a match.
      */
-    static int indexOfLfDash(byte[] buffer, int from, int to) {
+    static int indexOfLfDash(ByteBuffer longs, int from, int to) {
         int i = from;
         if (FAST_LONG_READS && to - from >= 17) {
-            final ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
             for (; i <= to - 9; i += 8) {
-                long t = zeroBytes(bb.getLong(i) ^ LF_BYTES) & zeroBytes(bb.getLong(i + 1) ^ DASH_BYTES);
+                long t = zeroBytes(longs.getLong(i) ^ LF_BYTES) & zeroBytes(longs.getLong(i + 1) ^ DASH_BYTES);
                 if (t != 0) {
                     // little endian: the lowest set bit is in the first match
                     return i + (Long.numberOfTrailingZeros(t) >>> 3);
                 }
             }
         }
+        final byte[] buffer = longs.array();
         for (; i < to - 1; i++) {
             if (buffer[i] == '\n' && buffer[i + 1] == '-') {
                 return i;
@@ -487,6 +501,11 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
 
     protected byte[] buf() {
         return this.buffer;
+    }
+
+    /** The {@link #longs(byte[])} of {@link #buf()}. */
+    ByteBuffer longs() {
+        return this.longs;
     }
 
     protected int pos() {
@@ -564,7 +583,9 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
                 target = new byte[len + remaining];
             }
             System.arraycopy(this.buffer, this.bufpos, target, len, remaining);
-            this.buffer = target;
+            if (target != this.buffer) {
+                setBuffer(target);
+            }
             this.bufpos = 0;
             this.buflen = len + remaining;
         }
