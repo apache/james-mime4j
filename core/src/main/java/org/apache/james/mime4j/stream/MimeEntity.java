@@ -67,6 +67,12 @@ class MimeEntity implements EntityStateMachine {
     private final BodyDescriptorBuilder bodyDescBuilder;
 
     private final ByteArrayBuffer linebuf;
+    /** A line read whole that holds bare CRs, null when there is none: the header lines from headerLinesPos are not read yet. */
+    private ByteArrayBuffer headerLines;
+    private int headerLinesPos;
+    /** The bytes received of the current field when CRs of its line ends were dropped and it may have to be unread, or null. */
+    private ByteArrayBuffer receivedField;
+    private int droppedCrs;
     private final LineNumberSource lineSource;
     private final BufferedLineReaderInputStream inbuffer;
 
@@ -80,8 +86,8 @@ class MimeEntity implements EntityStateMachine {
     private RecursionMode recursionMode;
     private MimeBoundaryInputStream currentMimePartStream;
     private boolean stopped;
-    /** Whether this entity is a body part or an encapsulated message, not the root. */
-    private boolean nested;
+    /** The entity this body part or encapsulated message belongs to, null for the root. */
+    private MimeEntity parent;
     /** Whether the content of this entity was parsed as an encapsulated message. */
     private boolean encapsulating;
     /** The decoder of the encapsulated message, closed once this entity has read its content. */
@@ -259,6 +265,145 @@ class MimeEntity implements EntityStateMachine {
         return len;
     }
 
+    /**
+     * A bare CR ends a header line too, as for other mail readers: when the line read holds some,
+     * leaves its first header line in {@link #linebuf} and the next ones in {@link #headerLines}.
+     * The CRs right before the LF belong to the line end. No byte is changed: what follows the
+     * header goes back to the stream as it was received.
+     *
+     * <p>A CR right before a delimiter of an enclosing multipart ends no line: the delimiter search
+     * only looks after a LF, so the delimiter would become the text of this entity, and a delimiter
+     * again once the message is written.</p>
+     */
+    private void splitAtBareCr() throws IOException, MimeException {
+        int cr = linebuf.indexOf((byte) '\r');
+        // Apart from the hot path: most lines hold no CR but that of their CRLF
+        if (cr != -1 && (cr != linebuf.length() - 2 || linebuf.byteAt(cr + 1) != '\n')) {
+            splitAt(cr);
+        }
+    }
+
+    private void splitAt(int cr) throws IOException, MimeException {
+        int len = linebuf.length();
+        int end = endOfText(linebuf);
+        boolean split = cr < end;
+        if (!split && len - end <= 2) {
+            return;
+        }
+        if (split) {
+            headerLines = new ByteArrayBuffer(linebuf.toByteArray(), true);
+            headerLinesPos = 0;
+            linebuf.clear();
+            nextHeaderLine();
+        }
+        monitor(Event.BARE_CR_IN_HEADER);
+    }
+
+    /** The index of the line end: any number of CRs then a LF, or one CR. */
+    private static int endOfText(ByteArrayBuffer line) {
+        int end = line.length();
+        if (end > 0 && line.byteAt(end - 1) == '\n') {
+            end--;
+            while (end > 0 && line.byteAt(end - 1) == '\r') {
+                end--;
+            }
+        } else if (end > 0 && line.byteAt(end - 1) == '\r') {
+            end--;
+        }
+        return end;
+    }
+
+    /** Adds {@link #linebuf} to the field, with a CRLF for a line end of several CRs. */
+    private void appendToField(int maxHeaderLen) throws MimeException {
+        int length = linebuf.length();
+        if (receivedField == null && (length < 3 || linebuf.byteAt(length - 3) != '\r' || linebuf.byteAt(length - 2) != '\r')) {
+            // The usual line end
+            fieldBuilder.append(linebuf);
+        } else {
+            appendWithCrs(maxHeaderLen);
+        }
+    }
+
+    private void appendWithCrs(int maxHeaderLen) throws MimeException {
+        int length = linebuf.length();
+        int end = endOfText(linebuf);
+        int dropped = length - end - 2;
+        RecycledByteArrayBuffer raw = fieldBuilder.getRaw();
+        // Without the raw content, nextField does not unread the field
+        if (dropped > 0 && raw != null && config.isMalformedHeaderStartsBody()) {
+            // The field does not count them, but they are kept
+            droppedCrs += dropped;
+            if (maxHeaderLen > 0 && droppedCrs > maxHeaderLen) {
+                throw new MaxHeaderLengthLimitException("Maximum header length limit (" + maxHeaderLen + ") exceeded");
+            }
+            if (receivedField == null) {
+                receivedField = new ByteArrayBuffer(raw.length() + linebuf.length());
+                receivedField.append(raw.buffer(), 0, raw.length());
+            }
+        }
+        if (receivedField != null) {
+            receivedField.append(linebuf.buffer(), 0, linebuf.length());
+        }
+        if (dropped > 0) {
+            linebuf.setLength(end);
+            linebuf.append('\r');
+            linebuf.append('\n');
+        }
+        fieldBuilder.append(linebuf);
+    }
+
+    /** Moves the next line of {@link #headerLines} to {@link #linebuf}. */
+    private int nextHeaderLine() {
+        if (stopped) {
+            headerLines = null;
+            return -1;
+        }
+        int length = headerLines.length();
+        int cr = headerLines.indexOf((byte) '\r', headerLinesPos, length);
+        while (cr != -1 && isEnclosingDelimiter(headerLines, cr + 1)) {
+            cr = headerLines.indexOf((byte) '\r', cr + 1, length);
+        }
+        int next = cr == -1 ? length : cr + 1;
+        int lf = next;
+        while (lf < length && headerLines.byteAt(lf) == '\r') {
+            lf++;
+        }
+        if (lf == length - 1 && headerLines.byteAt(lf) == '\n') {
+            // The CRs right before the LF
+            next = length;
+        }
+        int read = next - headerLinesPos;
+        linebuf.append(headerLines.buffer(), headerLinesPos, read);
+        headerLinesPos = next;
+        if (next == length) {
+            headerLines = null;
+        }
+        return read;
+    }
+
+    private boolean isEnclosingDelimiter(ByteArrayBuffer line, int from) {
+        if (from >= line.length() || line.byteAt(from) != '-') {
+            return false;
+        }
+        for (MimeEntity entity = parent; entity != null; entity = entity.parent) {
+            if (entity.currentMimePartStream != null && entity.currentMimePartStream.isDelimiter(line, from)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Gives the lines left in {@link #headerLines} back to the stream: they belong to the body. */
+    private boolean unreadHeaderLines(LineReaderInputStream instream) throws IOException {
+        if (headerLines == null) {
+            return true;
+        }
+        ByteArrayBuffer rest = new ByteArrayBuffer(headerLines.length() - headerLinesPos);
+        rest.append(headerLines.buffer(), headerLinesPos, headerLines.length() - headerLinesPos);
+        headerLines = null;
+        return instream.unread(rest);
+    }
+
     private void readRawField() throws IOException, MimeException {
         if (endOfHeader)
             throw new IllegalStateException();
@@ -273,18 +418,26 @@ class MimeEntity implements EntityStateMachine {
                 // copy it to the field buffer
                 int len = linebuf.length();
                 if (len > 0) {
-                    fieldBuilder.append(linebuf);
+                    appendToField(maxHeaderLen);
                 }
                 linebuf.clear();
-                int read = instream.readLine(linebuf, lineBound);
-                // Whether the line was cut short or read whole depends on whether its LF came in
-                // the read that crossed the bound: reject any line over the limit, so that the
-                // field before it is never emitted, whatever the read sizes
-                if (lineBound > 0 && measuredLength(linebuf) > maxHeaderLen) {
-                    linebuf.clear();
-                    throw new MaxHeaderLengthLimitException(config.getMaxHeaderLen() > 0
-                        ? "Maximum header length limit (" + maxHeaderLen + ") exceeded"
-                        : "Maximum total header length limit (" + maxHeaderLen + ") exceeded");
+                int read;
+                if (headerLines != null) {
+                    read = nextHeaderLine();
+                } else {
+                    read = instream.readLine(linebuf, lineBound);
+                    // Whether the line was cut short or read whole depends on whether its LF came in
+                    // the read that crossed the bound: reject any line over the limit, so that the
+                    // field before it is never emitted, whatever the read sizes
+                    if (lineBound > 0 && measuredLength(linebuf) > maxHeaderLen) {
+                        linebuf.clear();
+                        throw new MaxHeaderLengthLimitException(config.getMaxHeaderLen() > 0
+                            ? "Maximum header length limit (" + maxHeaderLen + ") exceeded"
+                            : "Maximum total header length limit (" + maxHeaderLen + ") exceeded");
+                    }
+                    if (instream.mayHoldBareCr()) {
+                        splitAtBareCr();
+                    }
                 }
                 if (read == -1) {
                     if (!stopped) {
@@ -294,16 +447,13 @@ class MimeEntity implements EntityStateMachine {
                     endOfHeader = true;
                     break;
                 }
-                len = linebuf.length();
-                if (len > 0 && linebuf.byteAt(len - 1) == '\n') {
-                    len--;
-                }
-                if (len > 0 && linebuf.byteAt(len - 1) == '\r') {
-                    len--;
-                }
-                if (len == 0) {
+                int first = linebuf.length() == 0 ? '\n' : linebuf.byteAt(0);
+                if ((first == '\r' || first == '\n') && endOfText(linebuf) == 0) {
                     // empty line detected
                     endOfHeader = true;
+                    if (headerLines != null) {
+                        unreadHeaderLines(instream);
+                    }
                     break;
                 }
                 lineCount++;
@@ -332,6 +482,8 @@ class MimeEntity implements EntityStateMachine {
             }
             headerCount++;
             fieldBuilder.reset();
+            receivedField = null;
+            droppedCrs = 0;
             readRawField();
             try {
                 RawField rawfield = fieldBuilder.build();
@@ -364,8 +516,9 @@ class MimeEntity implements EntityStateMachine {
                     // Complain, if raw data is not available or cannot be 'unread'
                     // The line read ahead (next field or empty line) belongs to the body too
                     if (buf == null
+                        || !unreadHeaderLines(instream)
                         || (linebuf.length() > 0 && !instream.unread(linebuf))
-                        || !instream.unread(buf)) {
+                        || !(receivedField != null ? instream.unread(receivedField) : instream.unread(buf))) {
                         throw new MimeParseEventException(Event.INVALID_HEADER);
                     }
                     linebuf.clear();
@@ -523,7 +676,7 @@ class MimeEntity implements EntityStateMachine {
      * an epilogue) is read and discarded, whatever its size.
      */
     private void drainContent() throws IOException, MimeException {
-        if (!nested || stopped || config.getMaxContentLen() <= 0) {
+        if (parent == null || stopped || config.getMaxContentLen() <= 0) {
             return;
         }
         if (encapsulating) {
@@ -596,7 +749,7 @@ class MimeEntity implements EntityStateMachine {
                     fieldBuilder,
                     bodyDescBuilder.newChild());
             mimeentity.setRecursionMode(recursionMode);
-            mimeentity.nested = true;
+            mimeentity.parent = this;
             return mimeentity;
         }
     }

@@ -43,6 +43,10 @@ public final class Event {
     public static final Event MALFORMED_DELIMITER
         = new Event("Text after a multipart delimiter encountered");
 
+    /** A CR that no LF follows ends a header line. */
+    public static final Event BARE_CR_IN_HEADER
+        = new Event("Bare CR in a header encountered");
+
     private final String code;
 
     public Event(final String code) {

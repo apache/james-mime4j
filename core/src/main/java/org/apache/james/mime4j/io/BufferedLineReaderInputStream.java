@@ -54,6 +54,8 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
     private boolean released;
 
     private byte[] buffer;
+    // the last line read may hold a CR that does not end it
+    private boolean bareCr;
     private int bufpos;
     private int buflen;
     private int[] shiftTable;
@@ -229,6 +231,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
         int total = 0;
         boolean found = false;
         int bytesRead = 0;
+        startLine();
         while (!found) {
             if (!hasBufferedData()) {
                 bytesRead = fillBuffer();
@@ -236,7 +239,7 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
                     break;
                 }
             }
-            int i = indexOf((byte)'\n');
+            int i = endOfLine(length());
             int chunk;
             if (i != -1) {
                 found = true;
@@ -369,6 +372,68 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
             }
         }
         return -1;
+    }
+
+    private static final long CR_BYTES = '\r' * LOW_BITS;
+
+    void startLine() {
+        this.bareCr = false;
+    }
+
+    @Override
+    public boolean mayHoldBareCr() {
+        return this.bareCr;
+    }
+
+    /**
+     * The index of the first LF of the next len bytes, or -1, as {@link #indexOf(byte, int, int)}. The
+     * same pass looks for the CRs before it: {@link #mayHoldBareCr()} is then true when there is one that
+     * is not right before the LF, or when there is one and no LF, which may come in the next read.
+     */
+    int endOfLine(int len) {
+        final int from = this.bufpos;
+        final int to = from + len;
+        int i = from;
+        // the first CR: the usual line has one, right before its LF
+        int cr = -1;
+        if (FAST_LONG_READS && len >= 16) {
+            final ByteBuffer longs = ByteBuffer.wrap(this.buffer).order(ByteOrder.LITTLE_ENDIAN);
+            for (; i <= to - 8; i += 8) {
+                long x = longs.getLong(i);
+                long lf = x ^ LF_BYTES;
+                long c = x ^ CR_BYTES;
+                lf = (lf - LOW_BITS) & ~lf & HIGH_BITS;
+                c = (c - LOW_BITS) & ~c & HIGH_BITS;
+                // One test for the two bytes: it is only true at the end of the usual line
+                if ((lf | c) != 0) {
+                    // The lowest bit of each is exact, see indexOf
+                    if (c != 0 && cr == -1) {
+                        cr = i + (Long.numberOfTrailingZeros(c) >>> 3);
+                    }
+                    if (lf != 0) {
+                        return endOfLine(i + (Long.numberOfTrailingZeros(lf) >>> 3), cr);
+                    }
+                }
+            }
+        }
+        final byte[] buffer = this.buffer;
+        for (; i < to; i++) {
+            byte b = buffer[i];
+            if (b == '\n') {
+                return endOfLine(i, cr);
+            }
+            if (b == '\r' && cr == -1) {
+                cr = i;
+            }
+        }
+        this.bareCr |= cr != -1;
+        return -1;
+    }
+
+    private int endOfLine(int lf, int cr) {
+        // A CR after the LF belongs to the next line
+        this.bareCr |= cr != -1 && cr < lf - 1;
+        return lf;
     }
 
     private static final long SEVEN_BITS = 0x7f7f7f7f7f7f7f7fL;

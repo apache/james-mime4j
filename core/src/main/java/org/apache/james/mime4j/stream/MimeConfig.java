@@ -338,7 +338,8 @@ public final class MimeConfig {
          * <p>
          * A line terminator counts as one byte, whether LF or CRLF, so that a line of
          * exactly <code>maxLineLen</code> bytes is accepted: the default accepts the
-         * 998 characters + CRLF lines of RFC 5322.
+         * 998 characters + CRLF lines of RFC 5322. A line is measured up to its LF: header
+         * lines that end with a bare CR count together.
          * <p>
          * Default value: <code>1000</code>
          *
@@ -376,7 +377,8 @@ public final class MimeConfig {
          * parameter is used to limit the total length of a header, i.e. the sum of
          * the length of all lines the header spans across (including line
          * terminators, each counting as one byte, whether LF or CRLF). A header of
-         * exactly <code>maxHeaderLen</code> bytes is accepted.
+         * exactly <code>maxHeaderLen</code> bytes is accepted. Headers that end with a bare CR
+         * count together, up to the next LF.
          * <p>
          * Default value: <code>10000</code>
          *

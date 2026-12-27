@@ -109,13 +109,12 @@ public class MimeStreamParserTest {
     public void testCRWithoutLFInHeader() throws Exception {
         /*
          * Test added because \r:s not followed by \n:s in the header would
-         * cause an infinite loop.
+         * cause an infinite loop. Each of them ends a line.
          */
-        StringBuilder sb = new StringBuilder();
         final LinkedList<String> expected = new LinkedList<String>();
-        expected.add("The-field: This field\r\rcontains CR:s\r\r"
-                + "not\r\n\tfollowed by LF");
-        sb.append(expected.getLast()).append("\r\n");
+        expected.add("The-field: This field\r contains CR:s");
+        expected.add("Other-field: not\r\n\tfollowed by LF");
+        final StringBuilder body = new StringBuilder();
 
         MimeStreamParser parser = new MimeStreamParser();
         parser.setContentHandler(new AbstractContentHandler() {
@@ -123,11 +122,21 @@ public class MimeStreamParserTest {
             public void field(Field field) {
                 Assert.assertEquals(expected.removeFirst(), decode(field.getRaw()));
             }
+
+            @Override
+            public void body(BodyDescriptor bd, InputStream is) throws IOException {
+                int b;
+                while ((b = is.read()) != -1) {
+                    body.append((char) b);
+                }
+            }
         });
 
-        parser.parse(new ByteArrayInputStream(sb.toString().getBytes()));
+        parser.parse(new ByteArrayInputStream(("The-field: This field\r contains CR:s\r"
+                + "Other-field: not\r\n\tfollowed by LF\r\rthe\rbody\r\nLine 2").getBytes()));
 
         Assert.assertEquals(0, expected.size());
+        Assert.assertEquals("the\rbody\r\nLine 2", body.toString());
     }
 
     @Test

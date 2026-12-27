@@ -214,6 +214,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         int total = 0;
         boolean found = false;
         int bytesRead = 0;
+        this.buffer.startLine();
         while (!found) {
             if (!hasData()) {
                 bytesRead = fillBuffer();
@@ -225,7 +226,7 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                 }
             }
             int len = this.limit - this.buffer.pos();
-            int i = this.buffer.indexOf((byte)'\n', this.buffer.pos(), len);
+            int i = this.buffer.endOfLine(len);
             int chunk;
             if (i != -1) {
                 found = true;
@@ -247,6 +248,11 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
         } else {
             return total;
         }
+    }
+
+    @Override
+    public boolean mayHoldBareCr() {
+        return this.buffer.mayHoldBareCr();
     }
 
     private void verifyEndOfStream() throws IOException {
@@ -528,6 +534,24 @@ public class MimeBoundaryInputStream extends LineReaderInputStream {
                 fillBuffer();
             }
         }
+    }
+
+    /**
+     * Whether the bytes of a line from an index are a delimiter of this stream, by the rules of its own search.
+     */
+    public boolean isDelimiter(ByteArrayBuffer line, int from) {
+        int end = from + boundary.length;
+        if (end > line.length()) {
+            return false;
+        }
+        for (int i = 0; i < boundary.length; i++) {
+            if (line.byteAt(from + i) != boundary[i]) {
+                return false;
+            }
+        }
+        return end == line.length()
+            || CharsetUtil.isWhitespace((char) (line.byteAt(end) & 0xff))
+            || (line.byteAt(end) == '-' && end + 1 < line.length() && line.byteAt(end + 1) == '-');
     }
 
     public boolean isLastPart() {
