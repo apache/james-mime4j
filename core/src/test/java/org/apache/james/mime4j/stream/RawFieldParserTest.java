@@ -19,6 +19,8 @@
 
 package org.apache.james.mime4j.stream;
 
+import org.apache.james.mime4j.util.ByteArrayBuffer;
+import java.util.Random;
 import junit.framework.Assert;
 import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.util.ByteSequence;
@@ -775,6 +777,29 @@ public class RawFieldParserTest {
             Assert.assertEquals(c[0], c[1], field.getName());
             Assert.assertEquals(c[0], c[2], field.getNameLowerCase());
             Assert.assertEquals(c[0], "x", field.getBody());
+        }
+    }
+
+    @Test
+    public void skipAddressValueShouldStopWhereParseAddressValueDoes() {
+        Random random = new Random(42);
+        char[] alphabet = {'a', 'b', ' ', '\t', '\r', '\n', '"', '\\', '(', ')', ',', '<', ';', '\u00e9'};
+        BitSet[] delimiters = {null, RawFieldParser.Delimiters.of(',', '<'), RawFieldParser.INIT_BITSET(';'),
+            RawFieldParser.Delimiters.of(0xe9), RawFieldParser.Delimiters.of('\n'), RawFieldParser.Delimiters.of('"', '(')};
+        for (int i = 0; i < 200000; i++) {
+            StringBuilder text = new StringBuilder();
+            for (int length = random.nextInt(14); length > 0; length--) {
+                text.append(alphabet[random.nextInt(alphabet.length)]);
+            }
+            byte[] bytes = text.toString().getBytes(StandardCharsets.ISO_8859_1);
+            ByteSequence raw = new ByteArrayBuffer(bytes, true);
+            for (BitSet stop : delimiters) {
+                ParserCursor parsed = new ParserCursor(0, bytes.length);
+                ParserCursor skipped = new ParserCursor(0, bytes.length);
+                parser.parseAddressValue(raw, parsed, stop);
+                parser.skipAddressValue(raw, skipped, stop);
+                Assert.assertEquals(text + " up to " + stop, parsed.getPos(), skipped.getPos());
+            }
         }
     }
 }
