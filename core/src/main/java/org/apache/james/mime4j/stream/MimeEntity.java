@@ -538,8 +538,10 @@ class MimeEntity implements EntityStateMachine {
             break;
         case T_START_HEADER:
             bodyDescBuilder.reset();
+            advanceToNextField();
+            break;
         case T_FIELD:
-            state = nextField() ? EntityState.T_FIELD : EntityState.T_END_HEADER;
+            advanceToNextField();
             break;
         case T_END_HEADER:
             body = bodyDescBuilder.build();
@@ -564,43 +566,16 @@ class MimeEntity implements EntityStateMachine {
                 advanceToBoundary();
                 state = EntityState.T_END_MULTIPART;
                 break;
-            } else {
-                createMimePartStream();
-                state = EntityState.T_PREAMBLE;
-
-                boolean empty = currentMimePartStream.isEmptyStream();
-                if (!empty) break;
-                // continue to next state
             }
+            createMimePartStream();
+            state = EntityState.T_PREAMBLE;
+            if (currentMimePartStream.isEmptyStream()) {
+                // no preamble to report
+                return advanceToNextPart();
+            }
+            break;
         case T_PREAMBLE:
-            // removed specific code. Fallback to T_IN_BODYPART that
-            // better handle missing parts.
-            // Removed the T_IN_BODYPART state (always use T_PREAMBLE)
-            advanceToBoundary();
-            if (stopped) {
-                // stop(): the multipart ends here, whatever the part stream still holds. A part cut
-                // short is not a malformed message, and no new part starts.
-                clearMimePartStream();
-                state = EntityState.T_END_MULTIPART;
-                break;
-            }
-            if (currentMimePartStream.isDelimiterLineMalformed()) {
-                monitor(Event.MALFORMED_DELIMITER);
-            }
-            if (currentMimePartStream.eof() && !currentMimePartStream.isLastPart()) {
-                monitor(Event.MIME_BODY_PREMATURE_END);
-            } else {
-                if (!currentMimePartStream.isLastPart()) {
-                    clearMimePartStream();
-                    createMimePartStream();
-                    return nextMimeEntity();
-                }
-            }
-            boolean empty = currentMimePartStream.isFullyConsumed();
-            clearMimePartStream();
-            state = EntityState.T_EPILOGUE;
-            if (!empty) break;
-            // continue to next state
+            return advanceToNextPart();
         case T_EPILOGUE:
             state = EntityState.T_END_MULTIPART;
             break;
@@ -619,6 +594,41 @@ class MimeEntity implements EntityStateMachine {
             }
             throw new IllegalStateException("Invalid state: " + stateToString(state));
         }
+        return null;
+    }
+
+    private void advanceToNextField() throws IOException, MimeException {
+        state = nextField() ? EntityState.T_FIELD : EntityState.T_END_HEADER;
+    }
+
+    /**
+     * Skips what is left of the preamble or of the current part.
+     *
+     * @return the next part, or <code>null</code> when there is none: this entity is then at the
+     *  epilogue, or at the end of the multipart when there is no epilogue either.
+     */
+    private EntityStateMachine advanceToNextPart() throws IOException, MimeException {
+        advanceToBoundary();
+        if (stopped) {
+            // stop(): the multipart ends here, whatever the part stream still holds. A part cut
+            // short is not a malformed message, and no new part starts.
+            clearMimePartStream();
+            state = EntityState.T_END_MULTIPART;
+            return null;
+        }
+        if (currentMimePartStream.isDelimiterLineMalformed()) {
+            monitor(Event.MALFORMED_DELIMITER);
+        }
+        if (currentMimePartStream.eof() && !currentMimePartStream.isLastPart()) {
+            monitor(Event.MIME_BODY_PREMATURE_END);
+        } else if (!currentMimePartStream.isLastPart()) {
+            clearMimePartStream();
+            createMimePartStream();
+            return nextMimeEntity();
+        }
+        boolean noEpilogue = currentMimePartStream.isFullyConsumed();
+        clearMimePartStream();
+        state = noEpilogue ? EntityState.T_END_MULTIPART : EntityState.T_EPILOGUE;
         return null;
     }
 
