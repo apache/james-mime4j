@@ -488,6 +488,66 @@ public class RawFieldParser {
         return parseValue(buf, cursor, delimiters, false, true);
     }
 
+    /**
+     * Moves the cursor where {@link #parseAddressValue(ByteSequence, ParserCursor, BitSet)} would, without
+     * building the value.
+     *
+     * @param buf buffer with the sequence of bytes to be parsed
+     * @param cursor defines the bounds and current position of the buffer
+     * @param delimiters set of delimiting characters. Can be <code>null</code> if the value
+     *  is not delimited by any character.
+     */
+    public void skipAddressValue(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters) {
+        final int indexTo = cursor.getUpperBound();
+        int pos = cursor.getPos();
+        // Within a word, line breaks are deleted before the delimiters are looked for
+        boolean inWord = false;
+        while (pos < indexTo) {
+            int current = buf.byteAt(pos) & 0xff;
+            if (inWord && isLineBreak((char) current)) {
+                pos++;
+            } else if (delimiters != null && delimiters.get(current)) {
+                break;
+            } else if (current == '(') {
+                cursor.updatePos(pos);
+                skipComment(buf, cursor);
+                pos = cursor.getPos();
+                inWord = false;
+            } else if (current == '\"') {
+                pos = endOfQuotedString(buf, pos, indexTo);
+                inWord = false;
+            } else if (isLineBreak((char) current)) {
+                pos++;
+            } else if (CharsetUtil.isWhitespace((char) current)) {
+                cursor.updatePos(pos);
+                skipWhiteSpace(buf, cursor);
+                pos = cursor.getPos();
+                inWord = false;
+            } else {
+                inWord = true;
+                pos++;
+            }
+        }
+        cursor.updatePos(pos);
+    }
+
+    /** The index after the quoted string that starts at <code>from</code>, as copyQuotedContent reads it. */
+    private static int endOfQuotedString(final ByteSequence buf, final int from, final int to) {
+        boolean escaped = false;
+        for (int i = from + 1; i < to; i++) {
+            char current = (char) (buf.byteAt(i) & 0xff);
+            if (escaped) {
+                // A line break is deleted: the quoted pair applies to the character after it
+                escaped = isLineBreak(current);
+            } else if (current == '\"') {
+                return i + 1;
+            } else {
+                escaped = current == '\\';
+            }
+        }
+        return to;
+    }
+
     private String parseValue(final ByteSequence buf, final ParserCursor cursor, final BitSet delimiters,
             final boolean boundary, final boolean unescape) {
         // As in parseToken: a builder only to join a second word to the first

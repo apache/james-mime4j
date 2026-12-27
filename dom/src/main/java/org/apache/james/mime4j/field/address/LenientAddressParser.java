@@ -527,8 +527,11 @@ public class LenientAddressParser implements AddressParser {
         }
         int trailerStart = cursor.getPos();
         skipBracketedText(buf, cursor, unclosed);
-        String trailer = this.parser.parseAddressValue(buf, cursor, stopSet);
+        int textStart = cursor.getPos();
+        // Only looks for its end: the value of the text is needed when it is a display name
+        this.parser.skipAddressValue(buf, cursor, stopSet);
         if (!cursor.atEnd() && buf.byteAt(cursor.getPos()) == OPENING_BRACKET) {
+            String trailer = this.parser.parseAddressValue(buf, new ParserCursor(textStart, cursor.getPos()), stopSet);
             String address = localPart + '@' + domain;
             Mailbox named = parseMailboxAddress(
                 trailer.isEmpty() ? address : address + ' ' + trailer, buf, cursor, unclosed);
@@ -541,7 +544,7 @@ public class LenientAddressParser implements AddressParser {
                 if (buf.byteAt(cursor.getPos()) == OPENING_BRACKET) {
                     cursor.updatePos(cursor.getPos() + 1);
                 }
-                this.parser.parseAddressValue(buf, cursor, stopSet);
+                this.parser.skipAddressValue(buf, cursor, stopSet);
             }
         }
         return new Mailbox(null, null, localPart, domain + ' ' + unfolded(buf, trailerStart, cursor.getPos()));
@@ -555,6 +558,14 @@ public class LenientAddressParser implements AddressParser {
         int end = to;
         while (end > from && CharsetUtil.isWhitespace((char) (buf.byteAt(end - 1) & 0xff))) {
             end--;
+        }
+        int lineBreak = from;
+        while (lineBreak < end && buf.byteAt(lineBreak) != '\r' && buf.byteAt(lineBreak) != '\n') {
+            lineBreak++;
+        }
+        if (lineBreak == end) {
+            // Nothing to delete, nothing to copy
+            return ContentUtil.decode(StandardCharsets.UTF_8, buf, from, end - from);
         }
         ByteArrayBuffer text = new ByteArrayBuffer(end - from);
         for (int i = from; i < end; i++) {
