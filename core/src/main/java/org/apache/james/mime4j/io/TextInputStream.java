@@ -21,6 +21,7 @@ package org.apache.james.mime4j.io;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.SoftReference;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -28,6 +29,8 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
+
+import org.apache.james.mime4j.util.BufferRecycler;
 
 /**
  * {@link InputStream} backed by {@link CharSequence}.
@@ -38,14 +41,61 @@ class TextInputStream extends InputStream {
     // small enough not to weigh on the allocation of each body written
     private static final int WINDOW_SIZE = 256;
 
+    // the size of the byte buffers InputStreams asks for: those of another size are not reused
+    private static final int REUSED_BUFFER_SIZE = 1024;
+
+    /**
+     * The buffers of the streams closed on this thread. Unlike those of {@link BufferRecycler}, they
+     * have the size needed, and not 4000 at least: a stream that is never closed costs no more than
+     * what it uses.
+     */
+    private static final class Buffers extends BufferRecycler {
+        // streams open at once on a thread, beyond which buffers are dropped
+        private static final int MAX_KEPT = 4;
+        private static final ThreadLocal<SoftReference<Buffers>> LOCAL = new ThreadLocal<>();
+
+        static Buffers get() {
+            SoftReference<Buffers> ref = LOCAL.get();
+            Buffers buffers = ref == null ? null : ref.get();
+            if (buffers == null) {
+                buffers = new Buffers();
+                LOCAL.set(new SoftReference<>(buffers));
+            }
+            return buffers;
+        }
+
+        private Buffers() {
+            super(1, 1);
+        }
+
+        byte[] takeBytes() {
+            int kept = _byteBuffers[0].size();
+            return kept == 0 ? new byte[REUSED_BUFFER_SIZE] : _byteBuffers[0].remove(kept - 1);
+        }
+
+        char[] takeWindow() {
+            int kept = _charBuffers[0].size();
+            return kept == 0 ? new char[WINDOW_SIZE] : _charBuffers[0].remove(kept - 1);
+        }
+
+        void giveBack(byte[] bytes, char[] window) {
+            if (bytes.length == REUSED_BUFFER_SIZE && _byteBuffers[0].size() < MAX_KEPT) {
+                releaseByteBuffer(0, bytes);
+            }
+            if (_charBuffers[0].size() < MAX_KEPT) {
+                releaseCharBuffer(0, window);
+            }
+        }
+    }
+
     private final CharsetEncoder encoder;
     private final CharSequence text;
     private final int length;
     // The encoder reads an array-backed window rather than CharBuffer.wrap(text): for a read-only
     // CharBuffer the JDK encoders take their char-by-char loop, without the ASCII fast path.
-    private final char[] window;
+    private char[] window;
     // the chars of the window not encoded yet
-    private final CharBuffer cbuf;
+    private CharBuffer cbuf;
     // index in text of the first char not copied into the window
     private int textPos;
     // grown when it cannot hold the bytes of a single char, or the end of a stateful encoding
@@ -59,17 +109,26 @@ class TextInputStream extends InputStream {
     private boolean encoded;
     // flush wrote the final bytes of a stateful encoding, such as the ESC ( B of ISO-2022-JP
     private boolean flushed;
+    // The thread of the buffers, the only one that may give them back
+    private final Thread owner = Thread.currentThread();
+    // Used by another thread, which may be reading while this one closes: the buffers are then not reused. Written
+    // before closed is read, and read after closed is written: one of the two threads sees the other.
+    private volatile boolean shared;
+    private volatile boolean closed;
+    // closed once read whole
+    private boolean closedAtEnd;
 
     TextInputStream(final CharSequence s, final Charset charset, int bufferSize) {
         super();
         this.encoder = charset.newEncoder()
             .onMalformedInput(CodingErrorAction.REPLACE)
             .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        this.bbuf = ByteBuffer.allocate(bufferSize);
-        this.bbuf.flip();
+        Buffers buffers = Buffers.get();
+        this.bbuf = bufferSize == REUSED_BUFFER_SIZE ? ByteBuffer.wrap(buffers.takeBytes()) : ByteBuffer.allocate(bufferSize);
+        this.bbuf.limit(0);
         this.text = s;
         this.length = s.length();
-        this.window = new char[Math.max(2, Math.min(this.length, WINDOW_SIZE))];
+        this.window = buffers.takeWindow();
         this.cbuf = CharBuffer.wrap(this.window);
         this.cbuf.limit(0);
         this.textPos = 0;
@@ -170,7 +229,7 @@ class TextInputStream extends InputStream {
         if (off < 0 || len < 0 || len > b.length - off) {
             throw new IndexOutOfBoundsException();
         }
-        if (atEnd()) {
+        if (isClosed() || atEnd()) {
             return -1;
         }
         int bytesRead = 0;
@@ -202,6 +261,9 @@ class TextInputStream extends InputStream {
 
     @Override
     public int read() throws IOException {
+        if (isClosed()) {
+            return -1;
+        }
         for (;;) {
             if (this.bbuf.hasRemaining()) {
                 this.bytePos++;
@@ -222,7 +284,7 @@ class TextInputStream extends InputStream {
 
     @Override
     public long skip(long n) throws IOException {
-        return discard(n);
+        return isClosed() ? 0 : discard(n);
     }
 
     // Skips up to n bytes: the encoded bytes not read yet, then the bytes of the chars after them
@@ -253,6 +315,9 @@ class TextInputStream extends InputStream {
      */
     @Override
     public int available() throws IOException {
+        if (isClosed()) {
+            return 0;
+        }
         long available = (long) this.bbuf.remaining() + ((long) this.length - position() + 1) / 2;
         return (int) Math.min(Integer.MAX_VALUE, available);
     }
@@ -273,6 +338,10 @@ class TextInputStream extends InputStream {
      */
     @Override
     public void reset() throws IOException {
+        checkThread();
+        if (this.closed) {
+            throw new IOException("Stream has been closed");
+        }
         if (this.mark != -1) {
             long target = this.mark;
             moveTo(0);
@@ -291,8 +360,39 @@ class TextInputStream extends InputStream {
         return true;
     }
 
+    private void checkThread() {
+        if (Thread.currentThread() != this.owner && !this.shared) {
+            this.shared = true;
+        }
+    }
+
+    // A stream read whole is still at its end once closed
+    private boolean isClosed() throws IOException {
+        checkThread();
+        if (this.closed && !this.closedAtEnd) {
+            throw new IOException("Stream has been closed");
+        }
+        return this.closed;
+    }
+
+    /**
+     * Gives the buffers back, for the next stream of this thread: what is left of this one cannot be
+     * read any more. They are dropped when another thread used the stream, or closes it.
+     */
     @Override
     public void close() throws IOException {
+        checkThread();
+        if (this.closed) {
+            return;
+        }
+        this.closedAtEnd = atEnd();
+        this.closed = true;
+        if (!this.shared) {
+            Buffers.get().giveBack(this.bbuf.array(), this.window);
+            this.bbuf = null;
+            this.cbuf = null;
+            this.window = null;
+        }
     }
 
 }

@@ -25,6 +25,9 @@ import static org.junit.Assert.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.lang.reflect.Field;
+import java.util.concurrent.CompletableFuture;
 import java.nio.charset.Charset;
 import java.security.SecureRandom;
 
@@ -446,4 +449,89 @@ public class TextInputStreamTest {
         Assert.assertEquals(expected.length - 100, drain(in).length);
     }
 
+
+    @Test
+    public void closedStreamShouldNotBeRead() throws Exception {
+        InputStream in = new TextInputStream("test", Charsets.UTF_8, 1024);
+        in.mark(0);
+        Assert.assertEquals('t', in.read());
+        in.close();
+        in.close();
+        Assert.assertThrows(IOException.class, in::read);
+        Assert.assertThrows(IOException.class, () -> in.read(new byte[4]));
+        Assert.assertThrows(IOException.class, () -> in.skip(1));
+        Assert.assertThrows(IOException.class, in::available);
+        Assert.assertThrows(IOException.class, in::reset);
+    }
+
+    @Test
+    public void streamClosedAtItsEndShouldStayAtItsEnd() throws Exception {
+        InputStream in = new TextInputStream("test", Charsets.UTF_8, 1024);
+        drain(in);
+        in.close();
+        Assert.assertEquals(-1, in.read());
+        Assert.assertEquals(-1, in.read(new byte[4]));
+        Assert.assertEquals(0, in.skip(1));
+        Assert.assertEquals(0, in.available());
+    }
+
+    @Test
+    public void streamsOpenTogetherShouldNotShareTheBuffersOfAClosedOne() throws Exception {
+        InputStream closed = new TextInputStream("closed", Charsets.UTF_8, 1024);
+        Assert.assertEquals('c', closed.read());
+        closed.close();
+        closed.close();
+
+        InputStream first = new TextInputStream("first", Charsets.UTF_8, 1024);
+        InputStream second = new TextInputStream("second", Charsets.UTF_8, 1024);
+        Assert.assertEquals('f', first.read());
+        Assert.assertEquals('s', second.read());
+        Assert.assertEquals("irst", new String(drain(first), Charsets.UTF_8));
+        Assert.assertEquals("econd", new String(drain(second), Charsets.UTF_8));
+        first.close();
+        second.close();
+    }
+
+    @Test
+    public void buffersOfAStreamUsedOnAnotherThreadShouldNotBeReused() throws Exception {
+        // Closed on another thread: the arrays stay those of the stream
+        TextInputStream closedElsewhere = new TextInputStream("first", Charsets.UTF_8, 1024);
+        Assert.assertEquals('f', closedElsewhere.read());
+        Object buffer = bufferOf(closedElsewhere);
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                closedElsewhere.close();
+                return bufferOf(new TextInputStream("second", Charsets.UTF_8, 1024));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        }, task -> new Thread(task).start()).thenAccept(other -> Assert.assertNotSame(buffer, other)).get();
+        closedElsewhere.close();
+        Assert.assertNotSame(buffer, bufferOf(new TextInputStream("third", Charsets.UTF_8, 1024)));
+
+        // Read on another thread, closed here
+        TextInputStream readElsewhere = new TextInputStream("first", Charsets.UTF_8, 1024);
+        Object readBuffer = bufferOf(readElsewhere);
+        CompletableFuture.runAsync(() -> {
+            try {
+                Assert.assertEquals('f', readElsewhere.read());
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        }, task -> new Thread(task).start()).get();
+        readElsewhere.close();
+        Assert.assertNotSame(readBuffer, bufferOf(new TextInputStream("second", Charsets.UTF_8, 1024)));
+
+        // Used and closed here
+        TextInputStream local = new TextInputStream("first", Charsets.UTF_8, 1024);
+        Object localBuffer = bufferOf(local);
+        local.close();
+        Assert.assertSame(localBuffer, bufferOf(new TextInputStream("second", Charsets.UTF_8, 1024)));
+    }
+
+    private static Object bufferOf(TextInputStream in) throws Exception {
+        Field bbuf = TextInputStream.class.getDeclaredField("bbuf");
+        bbuf.setAccessible(true);
+        return ((ByteBuffer) bbuf.get(in)).array();
+    }
 }
