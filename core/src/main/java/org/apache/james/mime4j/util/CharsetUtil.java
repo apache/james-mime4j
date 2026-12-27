@@ -42,7 +42,7 @@ public class CharsetUtil {
      */
     private static final class KnownCharsets {
         /** null when the charsets cannot be listed, for instance because a charset provider cannot be loaded or memory is missing */
-        private static final Map<String, Charset> BY_LOWER_CASE_NAME = load();
+        private static final Map<String, Charset> BY_NAME = load();
 
         private static Map<String, Charset> load() {
             try {
@@ -70,7 +70,10 @@ public class CharsetUtil {
         private static void add(Map<String, Charset> charsets, String name) {
             Charset charset = forName(name);
             if (charset != null) {
+                // As it is written, in lower case and in upper case: the usual spellings are found with no copy
+                charsets.put(name, charset);
                 charsets.put(name.toLowerCase(Locale.ROOT), charset);
+                charsets.put(name.toUpperCase(Locale.ROOT), charset);
             }
         }
     }
@@ -248,11 +251,15 @@ public class CharsetUtil {
         if (name == null) {
             return null;
         }
-        if (KnownCharsets.BY_LOWER_CASE_NAME == null) {
+        if (KnownCharsets.BY_NAME == null) {
             return forName(name);
         }
-        // Some other characters have an ASCII lower case, like the Kelvin sign
-        return isASCII(name) ? KnownCharsets.BY_LOWER_CASE_NAME.get(name.toLowerCase(Locale.ROOT)) : null;
+        Charset charset = KnownCharsets.BY_NAME.get(name);
+        if (charset != null) {
+            return charset;
+        }
+        // Another spelling, like Utf-8. Some other characters have an ASCII lower case, like the Kelvin sign
+        return isASCII(name) ? KnownCharsets.BY_NAME.get(name.toLowerCase(Locale.ROOT)) : null;
     }
 
  

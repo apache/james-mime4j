@@ -51,6 +51,7 @@ public class CharsetUtilTest {
         Charset c2 = CharsetUtil.lookup("ascii");
         Assert.assertEquals(Charsets.US_ASCII, c1);
         Assert.assertEquals(Charsets.US_ASCII, c2);
+        Assert.assertEquals(Charsets.US_ASCII, CharsetUtil.lookup("Us-Ascii"));
     }
 
     @Test
