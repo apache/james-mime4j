@@ -28,6 +28,7 @@ import org.apache.james.mime4j.util.ContentUtil;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 public class LenientContentLanguageFieldTest {
@@ -84,6 +85,15 @@ public class LenientContentLanguageFieldTest {
         Assert.assertEquals(2, langs.size());
         Assert.assertEquals("en", langs.get(0));
         Assert.assertEquals("de", langs.get(1));
+    }
+
+    @Test
+    public void commentNextToTheHyphenOfATagShouldNotSplitIt() throws Exception {
+        for (String value : new String[] {"en-(American)US", "en(x)-US", "en(x)-(y)US"}) {
+            Assert.assertEquals(value, Arrays.asList("en-US", "de"), parse("Content-Language: " + value + ", de").getLanguages());
+            Assert.assertEquals(value, Arrays.asList("en-US", "de"),
+                ((ContentLanguageField) DefaultFieldParser.parse("Content-Language: " + value + ", de")).getLanguages());
+        }
     }
 
 }

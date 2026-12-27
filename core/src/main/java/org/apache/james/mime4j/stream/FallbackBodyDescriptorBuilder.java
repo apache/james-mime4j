@@ -175,8 +175,9 @@ class FallbackBodyDescriptorBuilder implements BodyDescriptorBuilder {
             boolean valid = false;
             if (index != -1) {
                 type = CharsetUtil.trimWhitespace(main.substring(0, index));
-                subtype = CharsetUtil.trimWhitespace(main.substring(index + 1));
-                if (type.length() > 0 && subtype.length() > 0) {
+                // As the strict parser: what follows the subtype, such as parameters with no ";" before them, is ignored
+                subtype = MimeUtil.leadingToken(CharsetUtil.trimWhitespace(main.substring(index + 1)));
+                if (type.length() > 0 && MimeUtil.leadingToken(type).length() == type.length() && subtype.length() > 0) {
                     main = type + "/" + subtype;
                     valid = true;
                 }

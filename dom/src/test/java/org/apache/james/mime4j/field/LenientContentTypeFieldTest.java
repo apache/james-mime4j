@@ -19,6 +19,7 @@
 
 package org.apache.james.mime4j.field;
 
+import org.apache.james.mime4j.dom.field.ContentDispositionField;
 import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.dom.field.ContentTypeField;
 import org.apache.james.mime4j.stream.RawField;
@@ -138,5 +139,23 @@ public class LenientContentTypeFieldTest {
         Assert.assertEquals("A", f.getBoundary());
         Assert.assertEquals("a.pdf", f.getParameter("name"));
         Assert.assertEquals("us-ascii", f.getCharset());
+    }
+
+    @Test
+    public void typeShouldBeReadAsTheStrictParserReadsIt() throws Exception {
+        for (String value : new String[] {
+                "multi(x)part/mixed; boundary=abc", "text/ht(x)ml", "text/html charset=utf-8", "image/png/x", "te xt/html", "\"text\"/html",
+                "(a)multipart(b)/(c)mixed(d); boundary=abc", "application/vnd.a+xml"}) {
+            ContentTypeField lenient = (ContentTypeField) LenientFieldParser.parse("Content-Type: " + value);
+            ContentTypeField strict = (ContentTypeField) DefaultFieldParser.parse("Content-Type: " + value);
+            Assert.assertEquals(value, strict.getMimeType(), lenient.getMimeType());
+            Assert.assertEquals(value, strict.isMultipart(), lenient.isMultipart());
+        }
+    }
+
+    @Test
+    public void commentShouldNotJoinTheWordsOfADispositionType() throws Exception {
+        ContentDispositionField field = (ContentDispositionField) LenientFieldParser.parse("Content-Disposition: attach(x)ment");
+        Assert.assertFalse(field.isAttachment());
     }
 }

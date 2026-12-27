@@ -206,4 +206,27 @@ public class FallbackBodyDescriptorBuilderTest extends TestCase {
         whitespace.addField(new RawField("Content-Transfer-Encoding", " Base64 \t"));
         assertEquals("base64", whitespace.build().getTransferEncoding());
     }
+
+    public void testCommentShouldNotJoinTheWordsAroundIt() throws Exception {
+        assertEquals("text/plain", mimeType("multi(x)part/mixed; boundary=abc"));
+        assertEquals("text/ht", mimeType("text/ht(x)ml"));
+        assertEquals("multipart/mixed", mimeType("(a)multipart(b)/(c)mixed(d); boundary=abc"));
+        // the name of the parameter is not "boundary": this multipart has none
+        assertEquals("text/plain", mimeType("multipart/mixed; bound(x)ary=abc"));
+        assertEquals("multipart/mixed", mimeType("multipart/mixed; (x)boundary(y)=abc"));
+    }
+
+    public void testTypeAndSubtypeShouldBeTokens() throws Exception {
+        assertEquals("text/html", mimeType("text/html charset=utf-8"));
+        assertEquals("image/png", mimeType("image/png/x"));
+        assertEquals("text/plain", mimeType("te xt/html"));
+        assertEquals("text/plain", mimeType("\"text\"/html"));
+        assertEquals("application/vnd.a+xml", mimeType("application/vnd.a+xml"));
+    }
+
+    private static String mimeType(String contentType) throws Exception {
+        FallbackBodyDescriptorBuilder builder = new FallbackBodyDescriptorBuilder();
+        builder.addField(new RawField("Content-Type", contentType));
+        return builder.build().getMimeType();
+    }
 }
