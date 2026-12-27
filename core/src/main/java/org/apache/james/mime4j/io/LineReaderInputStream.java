@@ -73,6 +73,15 @@ public abstract class LineReaderInputStream extends FilterInputStream {
     }
 
     /**
+     * Whether the last line read may hold a CR that is not right before its LF. <code>false</code> is
+     * exact: the caller does not need to look for one. The default implementation does not know, and
+     * returns <code>true</code>.
+     */
+    public boolean mayHoldBareCr() {
+        return true;
+    }
+
+    /**
      * Whether a line read with {@link #readLine(ByteArrayBuffer, int)} was cut short by its bound.
      */
     public static boolean isCutShort(ByteArrayBuffer dst, int maxLen) {

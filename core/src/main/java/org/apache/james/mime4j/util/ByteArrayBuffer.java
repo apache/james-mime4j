@@ -19,6 +19,8 @@
 
 package org.apache.james.mime4j.util;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -26,8 +28,14 @@ import java.nio.charset.StandardCharsets;
  */
 public final class ByteArrayBuffer implements ByteSequence {
 
+    private static final boolean FAST_LONG_READS = !System.getProperty("java.specification.version", "1.8").startsWith("1.");
+    private static final long LOW_BITS = 0x0101010101010101L;
+    private static final long HIGH_BITS = 0x8080808080808080L;
+
     private byte[] buffer;
     private int len;
+    // buffer as longs, for indexOf: made by the first long search in the array
+    private ByteBuffer longs;
 
     public ByteArrayBuffer(int capacity) {
         super();
@@ -136,12 +144,32 @@ public final class ByteArrayBuffer implements ByteSequence {
         if (beginIndex > endIndex) {
             return -1;
         }
-        for (int i = beginIndex; i < endIndex; i++) {
+        int i = beginIndex;
+        if (FAST_LONG_READS && endIndex - beginIndex >= 16) {
+            // Eight bytes at a time, as BufferedLineReaderInputStream#indexOf
+            ByteBuffer longs = longs();
+            final long pattern = (b & 0xffL) * LOW_BITS;
+            for (; i <= endIndex - 8; i += 8) {
+                long x = longs.getLong(i) ^ pattern;
+                long t = (x - LOW_BITS) & ~x & HIGH_BITS;
+                if (t != 0) {
+                    return i + (Long.numberOfTrailingZeros(t) >>> 3);
+                }
+            }
+        }
+        for (; i < endIndex; i++) {
             if (this.buffer[i] == b) {
                 return i;
             }
         }
         return -1;
+    }
+
+    private ByteBuffer longs() {
+        if (this.longs == null || this.longs.array() != this.buffer) {
+            this.longs = ByteBuffer.wrap(this.buffer).order(ByteOrder.LITTLE_ENDIAN);
+        }
+        return this.longs;
     }
 
     public void setLength(int len) {

@@ -19,6 +19,8 @@
 
 package org.apache.james.mime4j.util;
 
+import java.util.Random;
+
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -233,4 +235,28 @@ public class ByteArrayBufferTest {
         }
     }
 
+    @Test
+    public void indexOfShouldFindTheFirstByteOfTheRange() {
+        Random random = new Random(42);
+        byte[] alphabet = {'\r', '\f', 0x0e, 0, 1, (byte) 0x8d, (byte) 0xff, 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a'};
+        ByteArrayBuffer buffer = new ByteArrayBuffer(4);
+        for (int n = 0; n < 20000; n++) {
+            // The same buffer, whose array changes when it grows
+            buffer.clear();
+            int length = random.nextInt(n < 10000 ? 40 : 100);
+            for (int i = 0; i < length; i++) {
+                buffer.append(alphabet[random.nextInt(alphabet.length)]);
+            }
+            int from = random.nextInt(length + 1);
+            int to = from + random.nextInt(length + 1 - from);
+            byte b = alphabet[random.nextInt(7)];
+            int expected = -1;
+            for (int i = from; i < to && expected == -1; i++) {
+                if (buffer.byteAt(i) == b) {
+                    expected = i;
+                }
+            }
+            Assert.assertEquals(expected, buffer.indexOf(b, from, to));
+        }
+    }
 }

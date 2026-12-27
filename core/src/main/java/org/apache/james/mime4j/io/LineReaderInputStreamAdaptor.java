@@ -98,6 +98,11 @@ public class LineReaderInputStreamAdaptor extends LineReaderInputStream {
         return i;
     }
 
+    @Override
+    public boolean mayHoldBareCr() {
+        return this.bis == null || this.bis.mayHoldBareCr();
+    }
+
     private int doReadLine(final ByteArrayBuffer dst, int maxLen)
             throws MaxLineLimitException, IOException {
         int total = 0;
