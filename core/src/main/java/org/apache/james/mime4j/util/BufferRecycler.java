@@ -30,8 +30,9 @@ import java.util.Optional;
  * end result is a low-overhead GC-cleanable recycling: hopefully
  * ideal for use by stream readers.
  *<p>
- * Rewritten in 2.10 to be thread-safe (see [jackson-core#479] for details),
- * to not rely on {@code ThreadLocal} access.
+ * It is not thread safe: only the thread whose <code>ThreadLocal</code> holds it may use it. A
+ * buffer taken from it can be handed to another thread, but must not be given back to it there: see
+ * {@link RecycledByteArrayBuffer}.
  */
 public class BufferRecycler {
     static final boolean ENABLED = Optional.ofNullable(System.getProperty("james.mime4j.buffer.recycling.enabled"))

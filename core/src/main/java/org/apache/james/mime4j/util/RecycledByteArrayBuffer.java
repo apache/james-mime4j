@@ -22,11 +22,17 @@ package org.apache.james.mime4j.util;
 import java.nio.charset.StandardCharsets;
 
 /**
- * A resizable byte array.
+ * A resizable byte array, taken from a {@link BufferRecycler} and given back to it.
+ * <p>
+ * The recycler is the one of the thread that creates the buffer and is not thread safe. The buffer
+ * may be handed to another thread, which then has to be the only one to use it: on that thread, it
+ * grows with new arrays and its arrays are dropped, and the recycler is not touched.
  */
 public final class RecycledByteArrayBuffer implements ByteSequence {
     private static final byte[] EMPTY = new byte[0];
     private final BufferRecycler bufferRecycler;
+    // The thread of bufferRecycler, the only one that may use it
+    private final Thread owner = Thread.currentThread();
     private byte[] buffer;
     private int len;
     private boolean released;
@@ -61,8 +67,9 @@ public final class RecycledByteArrayBuffer implements ByteSequence {
     }
 
     private void expand(int newlen) {
-        if (released) {
-            // Still used after release (e.g. a field read after stop()): plain arrays from now on
+        if (released || Thread.currentThread() != owner) {
+            // Still used after release (e.g. a field read after stop()), or on another thread:
+            // plain arrays from now on
             byte newbuffer[] = new byte[Math.max(this.buffer.length << 1, newlen)];
             System.arraycopy(this.buffer, 0, newbuffer, 0, this.len);
             this.buffer = newbuffer;
@@ -190,7 +197,15 @@ public final class RecycledByteArrayBuffer implements ByteSequence {
         return new String(this.buffer, 0, this.len, StandardCharsets.ISO_8859_1);
     }
 
+    /**
+     * Gives the array back to the recycler, or drops it on another thread than the one of the
+     * recycler. The buffer is then empty.
+     */
     public void release() {
+        if (Thread.currentThread() != owner) {
+            discard();
+            return;
+        }
         // Releasing twice would hand the same array to two later users
         if (!released) {
             released = true;
@@ -202,8 +217,7 @@ public final class RecycledByteArrayBuffer implements ByteSequence {
     }
 
     /**
-     * Like {@link #release()}, but the array is not given back to the recycler: for a buffer
-     * released on another thread than the one of its recycler, which is not thread safe.
+     * Like {@link #release()}, but the array is never given back to the recycler.
      */
     public void discard() {
         if (!released) {
