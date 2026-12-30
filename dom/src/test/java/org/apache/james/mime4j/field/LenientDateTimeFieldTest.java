@@ -301,4 +301,24 @@ public class LenientDateTimeFieldTest {
         Assert.assertEquals(880127706000L,
             dateOf("Fri, 21 Nov 1997 09:55" + comments + ":" + comments + "06 -0600").getTime());
     }
+
+    @Test
+    public void theCommonFormShouldReadAsTheFormatterDoes() {
+        java.util.Random random = new java.util.Random(17);
+        String[] days = {"Mon, ", "tue, ", "WED, ", "Thu, ", "Fri, ", "Sat, ", "Sun, ", "Xyz, ", "", ""};
+        String[] months = {"Jan", "FEB", "mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Feb", "Abc"};
+        for (int i = 0; i < 200000; i++) {
+            boolean wide = random.nextInt(3) == 0;
+            String text = days[random.nextInt(days.length)]
+                + (random.nextBoolean() ? "" + random.nextInt(wide ? 100 : 32) : String.format("%02d", random.nextInt(32)))
+                + " " + months[random.nextInt(months.length)]
+                + " " + String.format("%04d", random.nextInt(4) == 0 ? random.nextInt(10000) : 1970 + random.nextInt(80))
+                + String.format(" %02d:%02d:%02d ", random.nextInt(wide ? 100 : 24), random.nextInt(wide ? 100 : 60), random.nextInt(wide ? 100 : 60))
+                + (random.nextBoolean() ? "+" : "-") + String.format("%02d%02d", random.nextInt(wide ? 100 : 19), random.nextInt(wide ? 100 : 60))
+                + (random.nextInt(4) == 0 ? " (UTC)" : "");
+            Date common = DateTimeFieldLenientImpl.parseCommonForm(text);
+            Date reference = DateTimeFieldLenientImpl.parseWithSimpleForm(text);
+            Assert.assertEquals(text, reference, common);
+        }
+    }
 }

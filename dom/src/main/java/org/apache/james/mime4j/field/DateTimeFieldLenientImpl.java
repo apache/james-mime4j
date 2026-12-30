@@ -32,6 +32,8 @@ import static java.time.temporal.ChronoField.YEAR;
 import java.text.ParsePosition;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
@@ -244,8 +246,9 @@ public class DateTimeFieldLenientImpl extends AbstractField implements DateTimeF
         .withLocale(Locale.US);
 
     /**
-     * Parses the value with {@link #SIMPLE_FORM} when it has that form, optionally followed by a
-     * comment such as <code> (UTC)</code> that {@link #RFC_5322} does not read either.
+     * Parses the value when it has the form of {@link #SIMPLE_FORM}, optionally followed by a
+     * comment such as <code> (UTC)</code> that {@link #RFC_5322} does not read either. The values
+     * in their usual ranges are computed here, {@link #SIMPLE_FORM} resolves the others.
      *
      * @return the date, or <code>null</code> when the value is not of that form: {@link #RFC_5322}
      * then decides.
@@ -254,12 +257,76 @@ public class DateTimeFieldLenientImpl extends AbstractField implements DateTimeF
         if (!hasSimpleForm(text)) {
             return null;
         }
+        Date date = usualDate(text);
+        return date != null ? date : parseWithSimpleForm(text);
+    }
+
+    static Date parseWithSimpleForm(final String text) {
         try {
             return Date.from(Instant.from(SIMPLE_FORM.parse(text, new ParsePosition(0))));
         } catch (DateTimeException e) {
             // e.g. an offset over 18 hours: RFC_5322 decides
             return null;
         }
+    }
+
+    private static final String DAYS = "montuewedthufrisatsun";
+    private static final String MONTHS = "janfebmaraprmayjunjulaugsepoctnovdec";
+    private static final int MAX_OFFSET_MINUTES = 18 * 60;
+
+    /**
+     * The date of a text that {@link #hasSimpleForm} accepts, without the cost of a formatter, or
+     * <code>null</code> when a name is unknown or a value out of its range: {@link #SIMPLE_FORM}
+     * then rolls it over or rejects it.
+     */
+    private static Date usualDate(final String s) {
+        int p = 0;
+        if (s.charAt(3) == ',') {
+            if (indexOfName(DAYS, s, 0) < 0) {
+                return null;
+            }
+            p = 5;
+        }
+        int dayDigits = s.charAt(p + 1) == ' ' ? 1 : 2;
+        int day = number(s, p, dayDigits);
+        p += dayDigits + 1;
+        int month = indexOfName(MONTHS, s, p) + 1;
+        int year = number(s, p + 4, 4);
+        int hour = number(s, p + 9, 2);
+        int minute = number(s, p + 12, 2);
+        int second = number(s, p + 15, 2);
+        int offsetMinute = number(s, p + 21, 2);
+        int offset = number(s, p + 19, 2) * 60 + offsetMinute;
+        if (month == 0 || day == 0 || day > 28 && day > YearMonth.of(year, month).lengthOfMonth()
+                || hour > 23 || minute > 59 || second > 59 || offsetMinute > 59 || offset > MAX_OFFSET_MINUTES) {
+            return null;
+        }
+        if (s.charAt(p + 18) == '-') {
+            offset = -offset;
+        }
+        long seconds = LocalDate.of(year, month, day).toEpochDay() * 86400L
+            + hour * 3600 + (minute - offset) * 60 + second;
+        return new Date(seconds * 1000);
+    }
+
+    /** The index, in names of 3 lower case letters, of the 3 ASCII letters at <code>pos</code>; -1 when none. */
+    private static int indexOfName(final String names, final String s, final int pos) {
+        for (int i = 0; i < names.length(); i += 3) {
+            if ((s.charAt(pos) | 0x20) == names.charAt(i)
+                    && (s.charAt(pos + 1) | 0x20) == names.charAt(i + 1)
+                    && (s.charAt(pos + 2) | 0x20) == names.charAt(i + 2)) {
+                return i / 3;
+            }
+        }
+        return -1;
+    }
+
+    private static int number(final String s, final int pos, final int digits) {
+        int value = 0;
+        for (int i = pos; i < pos + digits; i++) {
+            value = value * 10 + s.charAt(i) - '0';
+        }
+        return value;
     }
 
     /**
