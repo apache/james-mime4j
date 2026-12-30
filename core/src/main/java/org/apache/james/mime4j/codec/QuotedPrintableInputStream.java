@@ -261,8 +261,8 @@ public class QuotedPrintableInputStream extends InputStream {
             while (pos < limit && index < to) {
                 if (!lastWasCR && blanks.length() == 0) {
                     // The common case: a run of plain bytes (neither blank, control nor '='), single
-                    // spaces between them and well-formed escapes, with no blank held back, decoded
-                    // with locals only. The byte that ends the run takes the general path below.
+                    // spaces between them, well-formed escapes, CRLFs and soft line breaks, with no blank
+                    // held back, decoded with locals only. The byte that ends the run takes the general path below.
                     final byte[] src = encoded;
                     final int lim = limit;
                     int p = pos;
@@ -281,6 +281,11 @@ public class QuotedPrintableInputStream extends InputStream {
                             int upper = HEX[src[p + 1] & 0xFF];
                             int lower = HEX[src[p + 2] & 0xFF];
                             if ((upper | lower) < 0) {
+                                if (src[p + 1] == CR && src[p + 2] == LF) {
+                                    // a soft line break
+                                    p += 3;
+                                    continue;
+                                }
                                 break;
                             }
                             buffer[i++] = (byte) ((upper << 4) | lower);
@@ -293,6 +298,10 @@ public class QuotedPrintableInputStream extends InputStream {
                             }
                             buffer[i++] = SP;
                             buffer[i++] = (byte) next;
+                            p += 2;
+                        } else if (c == CR && p + 1 < lim && src[p + 1] == LF && i + 1 < to) {
+                            buffer[i++] = CR;
+                            buffer[i++] = LF;
                             p += 2;
                         } else {
                             break;
