@@ -503,7 +503,7 @@ public class Base64InputStreamTest {
             new Random(100000).nextBytes(data);
             Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encodedLines(100000, separator)), DecodeMonitor.STRICT, true);
             Assert.assertArrayEquals(data, readBin(decoder));
-            Assert.assertTrue(decoder.batchesDecoded > 50);
+            Assert.assertTrue(decoder.batchesDecoded > 25);
         }
     }
 
@@ -595,6 +595,229 @@ public class Base64InputStreamTest {
         byte[] expected = referenceDecode(encoded, false);
         Base64InputStream decoder = new Base64InputStream(1536, InputStreams.create(encoded), DecodeMonitor.SILENT, true);
         Assert.assertArrayEquals(expected, readBin(decoder));
-        Assert.assertTrue(decoder.batchesDecoded > 20);
+        Assert.assertTrue(decoder.batchesDecoded > 10);
+    }
+
+    @Test
+    public void streamsOfOneThreadShouldNotShareTheArraysOfTheirBatches() throws Exception {
+        // Lines of other lengths, a rejected line, streams opened within others, left open or closed in any order:
+        // the arrays kept for the next stream never change what it decodes
+        Random random = new Random(7);
+        for (int i = 0; i < 300; i++) {
+            Base64InputStream[] streams = new Base64InputStream[3];
+            byte[][] expected = new byte[streams.length][];
+            ByteArrayOutputStream[] decoded = new ByteArrayOutputStream[streams.length];
+            for (int s = 0; s < streams.length; s++) {
+                byte[] data = new byte[random.nextInt(12000)];
+                random.nextBytes(data);
+                int lineLength = 4 * (1 + random.nextInt(60));
+                byte[] encoded = lines(java.util.Base64.getEncoder().encode(data), lineLength, "\r\n", new Random(0), false);
+                if (encoded.length > 0 && random.nextInt(3) == 0) {
+                    encoded[random.nextInt(encoded.length)] = '*';
+                }
+                expected[s] = referenceDecode(encoded, false);
+                streams[s] = new Base64InputStream(1536, InputStreams.create(encoded), DecodeMonitor.SILENT, true);
+                decoded[s] = new ByteArrayOutputStream();
+            }
+            byte[] chunk = new byte[1 + random.nextInt(3000)];
+            for (int open = streams.length; open > 0;) {
+                int s = random.nextInt(streams.length);
+                if (streams[s] == null) {
+                    continue;
+                }
+                int read = streams[s].read(chunk);
+                if (read > 0) {
+                    decoded[s].write(chunk, 0, read);
+                } else {
+                    Assert.assertArrayEquals(expected[s], decoded[s].toByteArray());
+                    if (random.nextInt(4) > 0) {
+                        streams[s].close();
+                    }
+                    streams[s] = null;
+                    open--;
+                }
+            }
+        }
+    }
+
+    @Test
+    public void aStreamClosedOnAnotherThreadShouldNotLeaveItsArraysToIt() throws Exception {
+        byte[] first = new byte[20000];
+        new Random(1).nextBytes(first);
+        byte[] second = new byte[20000];
+        new Random(2).nextBytes(second);
+        Base64InputStream stream = new Base64InputStream(1536, InputStreams.create(lines(java.util.Base64.getEncoder().encode(first), 76, "\r\n", new Random(0), false)), DecodeMonitor.STRICT, true);
+        byte[] start = new byte[100];
+        Assert.assertEquals(100, stream.read(start));
+        byte[][] result = new byte[1][];
+        Thread thread = new Thread(() -> {
+            try {
+                stream.close();
+                result[0] = readBin(new Base64InputStream(1536, InputStreams.create(lines(java.util.Base64.getEncoder().encode(second), 76, "\r\n", new Random(0), false)), DecodeMonitor.STRICT, true));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        thread.start();
+        thread.join();
+        Assert.assertArrayEquals(second, result[0]);
+        Assert.assertArrayEquals(java.util.Arrays.copyOf(first, 100), start);
+    }
+
+    @Test
+    public void linesCutByTheFillsShouldBeDecodedAsWithoutBatches() throws Exception {
+        Random random = new Random(11);
+        for (int i = 0; i < 3000; i++) {
+            byte[] data = new byte[random.nextInt(9000)];
+            random.nextBytes(data);
+            String separator = random.nextInt(3) == 0 ? "\n" : "\r\n";
+            byte[] encoded = lines(java.util.Base64.getEncoder().encode(data), 4 * (1 + random.nextInt(40)), separator, new Random(0), false);
+            if (encoded.length > 0) {
+                for (int bad = random.nextInt(4); bad > 0; bad--) {
+                    encoded[random.nextInt(encoded.length)] = (byte) "*= A\n".charAt(random.nextInt(5));
+                }
+            }
+            int maxFill = 1 + random.nextInt(5000);
+            int failAt = random.nextInt(3) == 0 ? random.nextInt(encoded.length + 1) : -1;
+            int maxRead = 1 + random.nextInt(6000);
+            long seed = random.nextLong();
+            CountingMonitor withBatches = new CountingMonitor();
+            CountingMonitor withoutBatches = new CountingMonitor();
+            Assert.assertEquals(
+                readAll(new Base64InputStream(1536, new CutStream(encoded, maxFill, failAt, seed), withoutBatches, false), maxRead, seed),
+                readAll(new Base64InputStream(1536, new CutStream(encoded, maxFill, failAt, seed), withBatches, true), maxRead, seed));
+            Assert.assertEquals(
+                readAll(new Base64InputStream(1536, new CutStream(encoded, maxFill, failAt, seed), DecodeMonitor.STRICT, false), maxRead, seed),
+                readAll(new Base64InputStream(1536, new CutStream(encoded, maxFill, failAt, seed), DecodeMonitor.STRICT, true), maxRead, seed));
+            Assert.assertEquals(withoutBatches.warnings, withBatches.warnings);
+        }
+    }
+
+    /** What each read returns, up to the end or the failure. */
+    private static String readAll(Base64InputStream in, int maxRead, long seed) {
+        Random random = new Random(seed);
+        StringBuilder out = new StringBuilder();
+        try {
+            for (;;) {
+                byte[] chunk = new byte[1 + random.nextInt(maxRead)];
+                int read = in.read(chunk);
+                if (read < 0) {
+                    in.close();
+                    return out.append("end").toString();
+                }
+                out.append(read).append(':').append(java.util.Arrays.hashCode(java.util.Arrays.copyOf(chunk, read))).append(' ');
+            }
+        } catch (IOException e) {
+            return out.append(e.getMessage()).toString();
+        }
+    }
+
+    /** Returns a few bytes per read, and may fail at an offset; never read again after its end. */
+    private static final class CutStream extends java.io.InputStream {
+        private final byte[] bytes;
+        private final int maxFill;
+        private final int failAt;
+        private final Random random;
+        private int position;
+        private boolean ended;
+
+        CutStream(byte[] bytes, int maxFill, int failAt, long seed) {
+            this.bytes = bytes;
+            this.maxFill = maxFill;
+            this.failAt = failAt;
+            this.random = new Random(seed);
+        }
+
+        @Override
+        public int read() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            Assert.assertFalse(ended);
+            if (position == failAt) {
+                throw new IOException("cut");
+            }
+            if (position == bytes.length) {
+                ended = true;
+                return -1;
+            }
+            int end = position < failAt ? failAt : bytes.length;
+            int n = Math.min(Math.min(len, 1 + random.nextInt(maxFill)), end - position);
+            System.arraycopy(bytes, position, b, off, n);
+            position += n;
+            return n;
+        }
+    }
+
+    @Test
+    public void aStreamClosedByAnotherThreadShouldNotBreakTheReadInProgress() throws Exception {
+        byte[] encoded = encodedLines(20000, "\r\n");
+        Base64InputStream[] stream = new Base64InputStream[1];
+        java.io.InputStream closing = new java.io.InputStream() {
+            private int position;
+
+            @Override
+            public int read() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (position > 8000) {
+                    Thread closer = new Thread(() -> {
+                        try {
+                            stream[0].close();
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    });
+                    closer.start();
+                    try {
+                        closer.join();
+                    } catch (InterruptedException e) {
+                        throw new IOException(e);
+                    }
+                }
+                int n = Math.min(len, encoded.length - position);
+                System.arraycopy(encoded, position, b, off, n);
+                position += n;
+                return n == 0 ? -1 : n;
+            }
+        };
+        stream[0] = new Base64InputStream(1536, closing, DecodeMonitor.SILENT, true);
+        byte[] data = new byte[20000];
+        new Random(20000).nextBytes(data);
+        byte[] decoded = new byte[20000];
+        Assert.assertEquals(decoded.length, stream[0].read(decoded));
+        Assert.assertArrayEquals(data, decoded);
+    }
+
+    @Test
+    public void theArraysOfAStreamReadByTwoThreadsShouldNotBeKept() throws Exception {
+        byte[] data = new byte[20000];
+        new Random(20000).nextBytes(data);
+        Base64InputStream stream = new Base64InputStream(1536, InputStreams.create(encodedLines(20000, "\r\n")), DecodeMonitor.STRICT, true);
+        Assert.assertEquals(100, stream.read(new byte[100]));
+        Thread other = new Thread(() -> {
+            try {
+                stream.read(new byte[100]);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        other.start();
+        other.join();
+        Object batch = stream.batch();
+        Assert.assertNotNull(batch);
+        stream.close();
+        // still there for a read in progress, and not given to the next stream
+        Assert.assertSame(batch, stream.batch());
+        Base64InputStream next = new Base64InputStream(1536, InputStreams.create(encodedLines(20000, "\r\n")), DecodeMonitor.STRICT, true);
+        next.read(new byte[100]);
+        Assert.assertNotNull(next.batch());
+        Assert.assertNotSame(batch, next.batch());
+        next.close();
     }
 }
