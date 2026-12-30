@@ -21,6 +21,7 @@ package org.apache.james.mime4j.message;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.List;
 
 import org.apache.commons.io.output.ByteArrayOutputStream;
 import org.apache.james.mime4j.codec.DecodeMonitor;
@@ -29,6 +30,7 @@ import org.apache.james.mime4j.field.DefaultFieldParser;
 import org.apache.james.mime4j.message.DefaultMessageWriter;
 import org.apache.james.mime4j.message.HeaderImpl;
 import org.apache.james.mime4j.stream.Field;
+import org.apache.james.mime4j.stream.RawField;
 import org.apache.james.mime4j.stream.RawFieldParser;
 import org.apache.james.mime4j.util.ByteArrayBuffer;
 import org.apache.james.mime4j.util.ContentUtil;
@@ -189,5 +191,77 @@ public class HeaderImplTest {
     /** A field read from a message: its name is not checked as one built by the application */
     private static Field parsed(String name, String body) throws Exception {
         return RawFieldParser.DEFAULT.parseField(ContentUtil.encode(name + ": " + body));
+    }
+
+    @Test
+    public void addSetAndRemoveShouldKeepTheOrderAndTheIndex() throws Exception {
+        java.util.Random random = new java.util.Random(3);
+        for (int i = 0; i < 2000; i++) {
+            Header header = new HeaderImpl();
+            List<Field> model = new java.util.ArrayList<>();
+            for (int step = 0; step < 12; step++) {
+                String name = new String[] {"A", "a", "B", "C"}[random.nextInt(4)];
+                Field field = model.isEmpty() || random.nextInt(5) > 0
+                    ? new RawField(name, "v" + step)
+                    : model.get(random.nextInt(model.size()));
+                String key = field.getNameLowerCase();
+                int operation = random.nextInt(4);
+                if (operation < 2) {
+                    header.addField(field);
+                    model.add(field);
+                } else if (operation == 2) {
+                    int first = -1;
+                    for (int f = 0; f < model.size() && first < 0; f++) {
+                        first = model.get(f).getNameLowerCase().equals(key) ? f : -1;
+                    }
+                    model.removeIf(f -> f.getNameLowerCase().equals(key));
+                    model.add(first < 0 ? model.size() : first, field);
+                    header.setField(field);
+                } else {
+                    int before = model.size();
+                    model.removeIf(f -> f.getNameLowerCase().equals(key));
+                    Assert.assertEquals(before - model.size(), header.removeFields(field.getName()));
+                }
+                Assert.assertEquals(model, header.getFields());
+                for (String each : new String[] {"a", "b", "c"}) {
+                    List<Field> named = new java.util.ArrayList<>(model);
+                    named.removeIf(f -> !f.getNameLowerCase().equals(each));
+                    Assert.assertEquals(named, header.getFields(each));
+                    Assert.assertEquals(!named.isEmpty(), header.getFieldsAsMap().containsKey(each));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void theFieldsOfANameShouldFollowTheHeader() throws Exception {
+        Header header = new HeaderImpl();
+        header.addField(new RawField("Received", "1"));
+        List<Field> received = header.getFields("Received");
+        header.addField(new RawField("Received", "2"));
+        Assert.assertEquals(2, received.size());
+        header.setField(new RawField("Received", "3"));
+        Assert.assertEquals(1, received.size());
+        Assert.assertEquals("3", received.get(0).getBody());
+    }
+
+    @Test
+    public void aFieldMayBeRemovedWhileTheLastOneIsVisited() throws Exception {
+        Header header = new HeaderImpl();
+        for (String name : new String[] {"From", "To", "Bcc"}) {
+            header.addField(new RawField(name, "a@b.c"));
+        }
+        for (Field field : header) {
+            if (field.getName().equals("Bcc")) {
+                header.removeFields("Bcc");
+            }
+        }
+        header.addField(new RawField("Bcc", "a@b.c"));
+        header.getFields().forEach(field -> {
+            if (field.getName().equals("Bcc")) {
+                header.removeFields("Bcc");
+            }
+        });
+        Assert.assertEquals(2, header.getFields().size());
     }
 }

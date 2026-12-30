@@ -72,6 +72,11 @@ public class BufferRecycler {
         _intBuffers = new ArrayList<>();
     }
     
+    /** Whether buffers may be kept for later use: caches of other classes follow the same setting. */
+    public static boolean isEnabled() {
+        return ENABLED;
+    }
+
     /**
      * @param ix One of <code>READ_IO_BUFFER</code> constants.
      *

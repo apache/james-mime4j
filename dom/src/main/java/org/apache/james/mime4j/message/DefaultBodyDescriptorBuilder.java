@@ -60,7 +60,9 @@ public class DefaultBodyDescriptorBuilder implements BodyDescriptorBuilder {
     private final String parentMimeType;
     private final DecodeMonitor monitor;
     private final FieldParser<? extends ParsedField> fieldParser;
-    private final Map<String, ParsedField> fields;
+    private Map<String, ParsedField> fields;
+    // The last descriptor built reads this map: copied before the next change
+    private boolean shared;
     private Charset defaultCharset = StandardCharsets.US_ASCII;
 
     /**
@@ -93,7 +95,12 @@ public class DefaultBodyDescriptorBuilder implements BodyDescriptorBuilder {
     }
 
     public void reset() {
-        fields.clear();
+        if (shared) {
+            fields = new HashMap<String, ParsedField>();
+            shared = false;
+        } else {
+            fields.clear();
+        }
     }
 
     public Field addField(final RawField rawfield) throws MimeException {
@@ -102,6 +109,10 @@ public class DefaultBodyDescriptorBuilder implements BodyDescriptorBuilder {
         if (field.bodyDescriptionField()) {
             ParsedField previous = fields.get(name);
             if (previous == null || !describesBody(previous) && describesBody(field)) {
+                if (shared) {
+                    fields = new HashMap<String, ParsedField>(fields);
+                    shared = false;
+                }
                 fields.put(name, field);
             }
         }
@@ -166,6 +177,7 @@ public class DefaultBodyDescriptorBuilder implements BodyDescriptorBuilder {
         if (!MimeUtil.isMultipart(actualMimeType)) {
             actualBoundary = null;
         }
+        shared = true;
         return new MaximalBodyDescriptor(
                 actualMimeType, actualMediaType, actualSubType, actualBoundary, actualCharset,
                 fields);

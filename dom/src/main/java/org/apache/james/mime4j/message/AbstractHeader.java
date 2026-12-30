@@ -23,10 +23,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import org.apache.james.mime4j.dom.Header;
 import org.apache.james.mime4j.stream.Field;
@@ -36,7 +36,53 @@ import org.apache.james.mime4j.stream.Field;
  */
 public abstract class AbstractHeader implements Header {
 
-    private final List<Field> fields = new LinkedList<Field>();
+    /**
+     * An ArrayList whose iterators end as those of a LinkedList: once a field was removed from the header
+     * while the last one, or the one before it, was visited, the loop ends rather than throws.
+     */
+    private static final class FieldList extends ArrayList<Field> {
+        private static final long serialVersionUID = 1L;
+
+        FieldList(int capacity) {
+            super(capacity);
+        }
+
+        @Override
+        public Iterator<Field> iterator() {
+            final Iterator<Field> fields = super.iterator();
+            return new Iterator<Field>() {
+                private int next = 0;
+
+                @Override
+                public boolean hasNext() {
+                    return next < size();
+                }
+
+                @Override
+                public Field next() {
+                    Field field = fields.next();
+                    next++;
+                    return field;
+                }
+
+                @Override
+                public void remove() {
+                    fields.remove();
+                    next--;
+                }
+            };
+        }
+
+        @Override
+        public void forEach(Consumer<? super Field> action) {
+            for (Field field : this) {
+                action.accept(field);
+            }
+        }
+    }
+
+    private final List<Field> fields = new FieldList(10);
+    // Each list is updated in place: getFields(name) returns a view of it
     private final Map<String, List<Field>> fieldMap = new HashMap<String, List<Field>>();
 
     /**
@@ -70,7 +116,8 @@ public abstract class AbstractHeader implements Header {
         String lowerCaseFieldName = field.getNameLowerCase();
         List<Field> values = fieldMap.get(lowerCaseFieldName);
         if (values == null) {
-            values = new LinkedList<Field>();
+            // Most names occur once
+            values = new FieldList(1);
             fieldMap.put(lowerCaseFieldName, values);
         }
         values.add(field);
@@ -201,14 +248,22 @@ public abstract class AbstractHeader implements Header {
         if (removed == null || removed.isEmpty())
             return 0;
 
-        for (Iterator<Field> iterator = fields.iterator(); iterator.hasNext();) {
-            Field field = iterator.next();
-            // Same key as the index: equalsIgnoreCase disagrees with it on some non ASCII names
-            if (field.getNameLowerCase().equals(lowerCaseName))
-                iterator.remove();
-        }
+        removeFieldsFrom(0, lowerCaseName);
 
         return removed.size();
+    }
+
+    /** Removes the fields of this name from this index on, in one pass however many they are. */
+    private void removeFieldsFrom(int start, String lowerCaseName) {
+        int kept = start;
+        for (int i = start; i < fields.size(); i++) {
+            Field field = fields.get(i);
+            // Same key as the index: equalsIgnoreCase disagrees with it on some non ASCII names
+            if (!field.getNameLowerCase().equals(lowerCaseName)) {
+                fields.set(kept++, field);
+            }
+        }
+        fields.subList(kept, fields.size()).clear();
     }
 
     /**
@@ -234,23 +289,16 @@ public abstract class AbstractHeader implements Header {
         l.clear();
         l.add(field);
 
-        int firstOccurrence = -1;
-        int index = 0;
-        for (Iterator<Field> iterator = fields.iterator(); iterator.hasNext(); index++) {
-            Field f = iterator.next();
-            // Same key as the index: equalsIgnoreCase disagrees with it on some non ASCII names
-            if (f.getNameLowerCase().equals(lowerCaseName)) {
-                iterator.remove();
-
-                if (firstOccurrence == -1)
-                    firstOccurrence = index;
-            }
+        int firstOccurrence = 0;
+        while (firstOccurrence < fields.size()
+                && !fields.get(firstOccurrence).getNameLowerCase().equals(lowerCaseName)) {
+            firstOccurrence++;
         }
-
-        if (firstOccurrence == -1) {
+        if (firstOccurrence == fields.size()) {
             fields.add(field);
         } else {
-            fields.add(firstOccurrence, field);
+            fields.set(firstOccurrence, field);
+            removeFieldsFrom(firstOccurrence + 1, lowerCaseName);
         }
     }
 
