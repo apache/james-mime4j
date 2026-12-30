@@ -1190,4 +1190,18 @@ public class LenientAddressBuilderTest {
         Assert.assertEquals(mailbox.getLocalPart(), again.getLocalPart());
         Assert.assertEquals("\"ceo@corp.com\"", again.getAddress());
     }
+
+    @Test
+    public void theTextAfterAnAddressShouldBeDecodedWithItsLineBreaksDeleted() {
+        byte[] raw = "bob@d.\u00e9t\u00e9 J\r\n\u00e9r\u00f4me\r\n \ud83d\ude00 \r\n ".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Assert.assertEquals("d.\u00e9t\u00e9 J\u00e9r\u00f4me \ud83d\ude00", domainOf(raw));
+        // a sequence cut by a fold is joined, a malformed one replaced
+        Assert.assertEquals("d.tld \u00e9 \ufffdx", domainOf(new byte[] {'b', '@', 'd', '.', 't', 'l', 'd', ' ',
+            (byte) 0xc3, '\r', '\n', (byte) 0xa9, ' ', (byte) 0xc3, 'x'}));
+    }
+
+    private String domainOf(byte[] raw) {
+        return parser.parseMailbox(new org.apache.james.mime4j.util.ByteArrayBuffer(raw, true),
+            new org.apache.james.mime4j.stream.ParserCursor(0, raw.length), null).getDomain();
+    }
 }
