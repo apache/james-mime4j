@@ -18,17 +18,12 @@
  ****************************************************************/
 package org.apache.james.mime4j.mboxiterator;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.FileReader;
-import java.io.IOException;
-import java.lang.foreign.Arena;
-
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestName;
+
+import java.io.*;
 
 /**
  * Tests for {@link MboxIterator}.
@@ -64,18 +59,6 @@ public class MboxIteratorTest {
         }
     }
 
-    @Test
-    public void testIteratorWithArena() throws IOException {
-        int count = 0;
-        for (CharBufferWrapper msg : MboxIterator.fromFile(MBOX_PATH).maxMessageSize(DEFAULT_MESSAGE_SIZE).arena(Arena.ofConfined()).build()) {
-            String message = fileToString(new File(MBOX_PATH + "-" + count));
-            Assert.assertEquals("String sizes match for file " + count, message.length(), msg.toString().length());
-            Assert.assertEquals("Missmatch with file " + count, message, msg.toString());
-            count++;
-        }
-
-    }
-
     private void iterateWithMaxMessage(int maxMessageSize) throws IOException {
         int count = 0;
         for (CharBufferWrapper msg : MboxIterator.fromFile(MBOX_PATH).maxMessageSize(maxMessageSize).build()) {
@@ -88,14 +71,13 @@ public class MboxIteratorTest {
     }
 
     private static String fileToString(File file) throws IOException {
-        StringBuilder sb;
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            sb = new StringBuilder();
-            int ch;
-            while ((ch = reader.read()) != -1) {
-                sb.append((char) ch);
-            }
+        BufferedReader reader = new BufferedReader(new FileReader(file));
+        StringBuilder sb = new StringBuilder();
+        int ch;
+        while ((ch = reader.read()) != -1) {
+            sb.append((char) ch);
         }
+        reader.close();
         return sb.toString();
     }
 

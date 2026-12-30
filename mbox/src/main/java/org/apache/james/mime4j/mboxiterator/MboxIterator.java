@@ -23,7 +23,6 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
@@ -63,14 +62,12 @@ public class MboxIterator implements Iterable<CharBufferWrapper>, Closeable {
     private int findStart = -1;
     private int findEnd = -1;
     private final Path mbox;
-    private final Arena arena;
 
     private MboxIterator(final Path mbox,
                          final Charset charset,
                          final String regexpPattern,
                          final int regexpFlags,
-                         final int MAX_MESSAGE_SIZE,
-                         final Arena arena)
+                         final int MAX_MESSAGE_SIZE)
             throws FileNotFoundException, IOException, CharConversionException {
         //TODO: do better exception handling - try to process some of them maybe?
         this.maxMessageSize = MAX_MESSAGE_SIZE;
@@ -78,15 +75,10 @@ public class MboxIterator implements Iterable<CharBufferWrapper>, Closeable {
         this.DECODER = charset.newDecoder();
         this.mboxCharBuffer = CharBuffer.allocate(MAX_MESSAGE_SIZE);
         this.mbox = mbox;
-        this.arena = arena;
 
         try (FileChannel channel = FileChannel.open(mbox, StandardOpenOption.READ)) {
             // Safe to keep buffer around because it does not depend on the channel.
-            if(arena == null) {
-                this.byteBuffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
-            } else {
-                this.byteBuffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena).asByteBuffer();
-            }
+            this.byteBuffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
         }
 
         initMboxIterator();
@@ -198,11 +190,7 @@ public class MboxIterator implements Iterable<CharBufferWrapper>, Closeable {
         return new MessageIterator();
     }
 
-    public void close() throws IOException {
-        if (arena != null) {
-            arena.close();
-        }
-    }
+    public void close() throws IOException {}
 
     private class MessageIterator implements Iterator<CharBufferWrapper> {
 
@@ -293,7 +281,6 @@ public class MboxIterator implements Iterable<CharBufferWrapper>, Closeable {
          * will not be decoded correctly.
          */
         private int maxMessageSize = 10 * 1024 * 1024;
-        private Arena arena;
 
         private Builder(Path path) {
             this.path = path;
@@ -319,13 +306,8 @@ public class MboxIterator implements Iterable<CharBufferWrapper>, Closeable {
             return this;
         }
 
-        public Builder arena(Arena arena) {
-            this.arena = arena;
-            return this;
-        }
-
         public MboxIterator build() throws FileNotFoundException, IOException {
-            return new MboxIterator(path, charset, regexpPattern, flags, maxMessageSize, arena);
+            return new MboxIterator(path, charset, regexpPattern, flags, maxMessageSize);
         }
     }
 
