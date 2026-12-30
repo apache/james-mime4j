@@ -63,7 +63,7 @@
                 <executions>
                     <execution>
                         <id>java22</id>
-                        <phase>compile</phase>
+                        <phase>none</phase>
                         <goals>
                             <goal>compile</goal>
                         </goals>
