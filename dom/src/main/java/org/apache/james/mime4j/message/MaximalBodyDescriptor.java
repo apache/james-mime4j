@@ -21,7 +21,6 @@ package org.apache.james.mime4j.message;
 
 import java.util.Collections;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,6 +64,9 @@ public class MaximalBodyDescriptor implements BodyDescriptor {
     private final String charset;
     private final Map<String, ParsedField> fields;
 
+    /**
+     * @param fields the fields by lower case name, which the caller does not change any more
+     */
     MaximalBodyDescriptor(
             final String mimeType,
             final String mediaType,
@@ -78,7 +80,7 @@ public class MaximalBodyDescriptor implements BodyDescriptor {
         this.subType = subType;
         this.boundary = boundary;
         this.charset = charset;
-        this.fields = fields != null ? new HashMap<String, ParsedField>(fields) :
+        this.fields = fields != null ? fields :
             Collections.<String, ParsedField>emptyMap();
     }
 
