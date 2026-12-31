@@ -27,6 +27,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.james.mime4j.MimeException;
@@ -115,6 +118,53 @@ public class BareCrInHeaderTest {
     public void crsBeforeALfShouldBelongToTheLineEnd() throws Exception {
         Assert.assertEquals(Arrays.asList("F A: 1", "F B: 2", "B 7bit x\r\r\n"),
             parse(MimeConfig.DEFAULT, "A: 1\r\r\nB: 2\r\r\r\n\r\r\nx\r\r\n"));
+    }
+
+    @Test
+    public void crsBeforeTheTextOfALineShouldNotEndTheHeader() throws Exception {
+        for (String crs : new String[] {"\r", "\r\r", " \r\r"}) {
+            Assert.assertEquals(Arrays.asList("F A: 1", "F B: 2", "B 7bit x"),
+                parse(MimeConfig.DEFAULT, "A: 1\r\n" + crs + "no colon\r\nB: 2\r\n\r\nx").stream()
+                    .map(String::trim).collect(Collectors.toList()));
+        }
+        Assert.assertEquals(Arrays.asList("F A: 1", "F B: 2", "B 7bit x"),
+            parse(MimeConfig.DEFAULT, "A: 1\r\n\rB: 2\r\n\r\nx"));
+    }
+
+    @Test
+    public void crsBeforeTheTextOfTheFirstLineShouldEndTheHeader() throws Exception {
+        Assert.assertEquals(Arrays.asList("B 7bit A: 1\r\n\r\nx"), parse(MimeConfig.DEFAULT, "\rA: 1\r\n\r\nx"));
+    }
+
+    @Test
+    public void crsBeforeTheTextOfALineShouldBeKeptInTheBody() throws Exception {
+        MimeConfig config = MimeConfig.custom().setMalformedHeaderStartsBody(true).build();
+        for (String body : new String[] {"no colon\r\n\r continued\r\n\r\nx", "no colon\r\n\r\r\r\tcontinued\r\nB: 2\r\n\r\nx"}) {
+            Assert.assertEquals(Arrays.asList("F A: 1", "B 7bit " + body), parse(config, "A: 1\r\n" + body));
+        }
+    }
+
+    /** Where the header ends, for every short sequence of line ends, blanks and text after a field. */
+    @Test
+    public void headerShouldEndWhereOtherReadersEndIt() throws Exception {
+        // An empty line, or two CRs after some text unless a LF ends the run of CRs
+        Pattern endOfHeader = Pattern.compile("\n\r*\n|(?<=[^\r\n ] {0,9})\r\r(?!\r*\n)");
+        List<String> sequences = new ArrayList<>(Arrays.asList(""));
+        for (int i = 0; sequences.get(i).length() < 6; i++) {
+            for (char c : new char[] {'\r', '\n', ' ', 'x'}) {
+                sequences.add(sequences.get(i) + c);
+            }
+        }
+        for (String sequence : sequences) {
+            String message = "A: 1" + sequence + "B: 2\r\n\r\nend";
+            Matcher end = endOfHeader.matcher(message);
+            Assert.assertTrue(end.find());
+            List<String> result = parse(MimeConfig.DEFAULT, message, Integer.MAX_VALUE);
+            String body = result.get(result.size() - 1).substring("B 7bit ".length());
+            Assert.assertTrue(message, message.endsWith(body));
+            Assert.assertEquals(message.replace("\r", "\\r").replace("\n", "\\n"),
+                message.substring(end.end()).trim(), body.trim());
+        }
     }
 
     @Test
