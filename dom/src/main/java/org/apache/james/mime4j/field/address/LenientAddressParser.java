@@ -547,27 +547,23 @@ public class LenientAddressParser implements AddressParser {
                 this.parser.skipAddressValue(buf, cursor, stopSet);
             }
         }
-        return new Mailbox(null, null, localPart, domain + ' ' + unfolded(buf, trailerStart, cursor.getPos()));
+        return new Mailbox(null, null, localPart, withTrailer(domain, buf, trailerStart, cursor.getPos()));
     }
 
     /**
-     * The text from <code>from</code> to <code>to</code> as it is written, but for its line breaks and the
-     * white space that ends it: its quotes and brackets still hold the delimiters that are in them.
+     * The domain, a space, and the text from <code>from</code> to <code>to</code> as it is written, but for its
+     * line breaks and the white space that ends it: its quotes and brackets still hold the delimiters that are in
+     * them. The bytes are joined, then decoded once: the text may be as long as the header.
      */
-    private static String unfolded(final ByteSequence buf, final int from, final int to) {
+    private static String withTrailer(final String domain, final ByteSequence buf, final int from, final int to) {
         int end = to;
         while (end > from && CharsetUtil.isWhitespace((char) (buf.byteAt(end - 1) & 0xff))) {
             end--;
         }
-        int lineBreak = from;
-        while (lineBreak < end && buf.byteAt(lineBreak) != '\r' && buf.byteAt(lineBreak) != '\n') {
-            lineBreak++;
-        }
-        if (lineBreak == end) {
-            // Nothing to delete, nothing to copy
-            return ContentUtil.decode(StandardCharsets.UTF_8, buf, from, end - from);
-        }
-        ByteArrayBuffer text = new ByteArrayBuffer(end - from);
+        byte[] start = domain.getBytes(StandardCharsets.UTF_8);
+        ByteArrayBuffer text = new ByteArrayBuffer(start.length + 1 + end - from);
+        text.append(start, 0, start.length);
+        text.append(' ');
         for (int i = from; i < end; i++) {
             byte b = buf.byteAt(i);
             if (b != '\r' && b != '\n') {

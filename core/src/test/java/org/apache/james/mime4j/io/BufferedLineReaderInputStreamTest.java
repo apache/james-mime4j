@@ -242,12 +242,19 @@ public class BufferedLineReaderInputStreamTest {
         // few distinct values, the two searched ones and their neighbours among them
         byte[] values = {'\n', '-', '\n' - 1, '\n' + 1, '-' - 1, '-' + 1, (byte) 0x8A, (byte) 0xAD, (byte) 0xFF, 0};
         for (int round = 0; round < 20000; round++) {
-            byte[] buffer = new byte[random.nextInt(80)];
+            // long stretches without any dash in one round out of two
+            boolean sparse = random.nextBoolean();
+            byte[] buffer = new byte[random.nextInt(sparse ? 300 : 80)];
             for (int i = 0; i < buffer.length; i++) {
-                buffer[i] = random.nextInt(3) == 0 ? (byte) random.nextInt(256) : values[random.nextInt(values.length)];
+                buffer[i] = sparse && random.nextInt(60) > 0 ? (byte) (random.nextInt(20) == 0 ? '\n' : 'A') : random.nextInt(3) == 0 ? (byte) random.nextInt(256) : values[random.nextInt(values.length)];
             }
             int from = buffer.length == 0 ? 0 : random.nextInt(buffer.length + 1);
             int to = from + random.nextInt(buffer.length - from + 1);
+            if (sparse && to - from > 2) {
+                int match = from + random.nextInt(to - from - 1);
+                buffer[match] = '\n';
+                buffer[match + 1] = '-';
+            }
             int expected = -1;
             for (int i = from; i < to - 1; i++) {
                 if (buffer[i] == '\n' && buffer[i + 1] == '-') {

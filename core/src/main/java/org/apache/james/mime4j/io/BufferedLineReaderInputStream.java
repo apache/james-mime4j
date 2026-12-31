@@ -466,12 +466,19 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
      * The index of the first LF of [from, to - 1) followed by '-', or -1: the line starts
      * that may begin a MIME delimiter. Eight positions are tested per turn where the JDK reads a
      * long at once (Java 9 and later): the LFs of the word at i and the dashes of the word at
-     * i + 1 become zero bytes, and a position holding both is a match.
+     * i + 1 become zero bytes, and a position holding both is a match. Most content has few dashes,
+     * Base64 none: 32 positions without any are passed with one test.
      */
     static int indexOfLfDash(ByteBuffer longs, int from, int to) {
         int i = from;
         if (FAST_LONG_READS && to - from >= 17) {
             for (; i <= to - 9; i += 8) {
+                while (i <= to - 33 && !mayHoldDash(longs, i + 1)) {
+                    i += 32;
+                }
+                if (i > to - 9) {
+                    break;
+                }
                 long t = zeroBytes(longs.getLong(i) ^ LF_BYTES) & zeroBytes(longs.getLong(i + 1) ^ DASH_BYTES);
                 if (t != 0) {
                     // little endian: the lowest set bit is in the first match
@@ -486,6 +493,15 @@ public class BufferedLineReaderInputStream extends LineReaderInputStream {
             }
         }
         return -1;
+    }
+
+    /** Whether one of the 32 bytes from i on is a dash: never false when there is one. */
+    private static boolean mayHoldDash(ByteBuffer longs, int i) {
+        long a = longs.getLong(i) ^ DASH_BYTES;
+        long b = longs.getLong(i + 8) ^ DASH_BYTES;
+        long c = longs.getLong(i + 16) ^ DASH_BYTES;
+        long d = longs.getLong(i + 24) ^ DASH_BYTES;
+        return (((a - LOW_BITS) & ~a | (b - LOW_BITS) & ~b | (c - LOW_BITS) & ~c | (d - LOW_BITS) & ~d) & HIGH_BITS) != 0;
     }
 
     public int indexOf(byte b) {

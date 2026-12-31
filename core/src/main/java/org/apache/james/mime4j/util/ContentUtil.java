@@ -308,6 +308,10 @@ public class ContentUtil {
 
     private static String decode(Charset charset, byte[] buffer, int offset,
             int length) {
+        if (charset == StandardCharsets.UTF_8) {
+            // The same replacement of malformed bytes, without a CharBuffer to copy the String from
+            return new String(buffer, offset, length, charset);
+        }
         return charset.decode(ByteBuffer.wrap(buffer, offset, length))
                 .toString();
     }

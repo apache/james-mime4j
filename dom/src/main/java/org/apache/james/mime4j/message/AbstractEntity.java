@@ -173,7 +173,7 @@ public abstract class AbstractEntity implements Entity {
         // a first Content-Transfer-Encoding header with an empty value does not
         // describe the body: use the next usable one, like the core
         // FallbackBodyDescriptorBuilder does
-        for (Field field : getHeader().getFields(FieldName.CONTENT_TRANSFER_ENCODING)) {
+        for (Field field : getHeader().getFields(FieldName.CONTENT_TRANSFER_ENCODING_LOWERCASE)) {
             ContentTransferEncodingField f = (ContentTransferEncodingField) field;
             String encoding = f.getEncoding();
             if (encoding != null && encoding.trim().length() > 0) {
@@ -181,7 +181,7 @@ public abstract class AbstractEntity implements Entity {
             }
         }
         ContentTransferEncodingField f = (ContentTransferEncodingField)
-                        getHeader().getField(FieldName.CONTENT_TRANSFER_ENCODING);
+                        getHeader().getField(FieldName.CONTENT_TRANSFER_ENCODING_LOWERCASE);
 
         return calcTransferEncoding(f);
     }
@@ -194,7 +194,7 @@ public abstract class AbstractEntity implements Entity {
      *         type has been set.
      */
     public String getDispositionType() {
-        ContentDispositionField field = obtainField(FieldName.CONTENT_DISPOSITION);
+        ContentDispositionField field = obtainField(FieldName.CONTENT_DISPOSITION_LOWERCASE);
         if (field == null)
             return null;
 
@@ -209,7 +209,7 @@ public abstract class AbstractEntity implements Entity {
      *         <code>null</code> if the filename has not been set.
      */
     public String getFilename() {
-        ContentDispositionField field = obtainField(FieldName.CONTENT_DISPOSITION);
+        ContentDispositionField field = obtainField(FieldName.CONTENT_DISPOSITION_LOWERCASE);
         if (field == null)
             return null;
 

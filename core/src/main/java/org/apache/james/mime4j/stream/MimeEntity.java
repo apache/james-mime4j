@@ -328,6 +328,20 @@ class MimeEntity implements EntityStateMachine {
         int length = linebuf.length();
         int end = endOfText(linebuf);
         int dropped = length - end - 2;
+        keepReceived(dropped, maxHeaderLen);
+        if (receivedField != null) {
+            receivedField.append(linebuf.buffer(), 0, linebuf.length());
+        }
+        if (dropped > 0) {
+            linebuf.setLength(end);
+            linebuf.append('\r');
+            linebuf.append('\n');
+        }
+        fieldBuilder.append(linebuf);
+    }
+
+    /** Starts to keep the field as it was received when CRs are dropped from it and it may have to be unread. */
+    private void keepReceived(int dropped, int maxHeaderLen) throws MimeException {
         RecycledByteArrayBuffer raw = fieldBuilder.getRaw();
         // Without the raw content, nextField does not unread the field
         if (dropped > 0 && raw != null && config.isMalformedHeaderStartsBody()) {
@@ -341,15 +355,6 @@ class MimeEntity implements EntityStateMachine {
                 receivedField.append(raw.buffer(), 0, raw.length());
             }
         }
-        if (receivedField != null) {
-            receivedField.append(linebuf.buffer(), 0, linebuf.length());
-        }
-        if (dropped > 0) {
-            linebuf.setLength(end);
-            linebuf.append('\r');
-            linebuf.append('\n');
-        }
-        fieldBuilder.append(linebuf);
     }
 
     /** Moves the next line of {@link #headerLines} to {@link #linebuf}. */
@@ -379,6 +384,37 @@ class MimeEntity implements EntityStateMachine {
             headerLines = null;
         }
         return read;
+    }
+
+    /** Whether a header line is more than blanks. On the first line, which continues no field, blanks count as text. */
+    private static boolean hasText(ByteArrayBuffer line, int from, int to, boolean firstLine) {
+        if (firstLine) {
+            return to > from;
+        }
+        for (int i = from; i < to; i++) {
+            byte b = line.byteAt(i);
+            if (b != CharsetUtil.SP && b != CharsetUtil.HT && b != '\r') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Skips the CRs before the text of a line: they are not an empty line, and other mail readers go on with the header. */
+    private void skipLeadingCrs(int maxHeaderLen) throws MimeException {
+        int from = headerLinesPos;
+        int length = headerLines.length();
+        // All at once: nextHeaderLine() reads the whole run each time
+        while (headerLinesPos < length && headerLines.byteAt(headerLinesPos) == '\r'
+                && !isEnclosingDelimiter(headerLines, headerLinesPos + 1)) {
+            headerLinesPos++;
+        }
+        keepReceived(linebuf.length() + headerLinesPos - from, maxHeaderLen);
+        if (receivedField != null) {
+            receivedField.append(linebuf.buffer(), 0, linebuf.length());
+            receivedField.append(headerLines.buffer(), from, headerLinesPos - from);
+        }
+        linebuf.clear();
     }
 
     private boolean isEnclosingDelimiter(ByteArrayBuffer line, int from) {
@@ -420,6 +456,9 @@ class MimeEntity implements EntityStateMachine {
                 if (len > 0) {
                     appendToField(maxHeaderLen);
                 }
+                // Two CRs after some text end the header
+                boolean afterBareCr = headerLines != null && len > 0 && linebuf.byteAt(len - 1) == '\r'
+                    && hasText(linebuf, 0, len - 1, lineCount == 1);
                 linebuf.clear();
                 int read;
                 if (headerLines != null) {
@@ -449,6 +488,10 @@ class MimeEntity implements EntityStateMachine {
                 }
                 int first = linebuf.length() == 0 ? '\n' : linebuf.byteAt(0);
                 if ((first == '\r' || first == '\n') && endOfText(linebuf) == 0) {
+                    if (headerLines != null && !afterBareCr && lineCount > 0) {
+                        skipLeadingCrs(maxHeaderLen);
+                        continue;
+                    }
                     // empty line detected
                     endOfHeader = true;
                     if (headerLines != null) {

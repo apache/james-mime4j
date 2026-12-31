@@ -73,7 +73,7 @@ public class Base64InputStream extends InputStream {
     /** The longest line, in chars, a batch takes. */
     private static final int MAX_LINE = 1000;
     /** About how many chars a batch of lines holds. */
-    private static final int BATCH_CHARS = 2048;
+    private static final int BATCH_CHARS = 4096;
     /** The fewest chars worth a call to the JDK. */
     private static final int MIN_BATCH_CHARS = 256;
     private static final int LEARNING_ATTEMPTS = 4;
@@ -101,6 +101,38 @@ public class Base64InputStream extends InputStream {
         }
     }
 
+    /**
+     * The two arrays of a stream that decodes batches of lines, kept for the next one of the thread. They do not
+     * come from the {@link BufferRecycler}: the JDK decodes the whole of the first one, which therefore only holds
+     * chars of the alphabet, whatever the lengths of the lines it was used for.
+     */
+    private static final class Batch {
+        final byte[] chars;
+        final byte[] decoded;
+        // the only thread that used them, or null: they are then never kept for another stream
+        Thread owner = Thread.currentThread();
+
+        Batch(int length) {
+            chars = new byte[length];
+            Arrays.fill(chars, (byte) 'A');
+            decoded = new byte[length / 4 * 3];
+        }
+    }
+
+    private static final ThreadLocal<SoftReference<Batch>> _batchRef = new ThreadLocal<>();
+
+    /** The arrays left by a stream closed on this thread if they are long enough, or new ones. */
+    private static Batch takeBatch(int minLength, int newLength) {
+        SoftReference<Batch> ref = _batchRef.get();
+        Batch cached = ref == null ? null : ref.get();
+        if (cached != null && cached.chars.length >= minLength) {
+            // another stream may be opened before this one is closed
+            _batchRef.remove();
+            return cached;
+        }
+        return new Batch(newLength);
+    }
+
     private static final int EOF = -1;
 
     private final byte[] singleByte = new byte[1];
@@ -122,14 +154,14 @@ public class Base64InputStream extends InputStream {
     private int separatorLength; // 2 for CRLF, 1 for LF
     private int learningAttempts;
     private boolean fillStartsLine = true; // the previous fill, if any, ended with LF
-    private byte[] batch; // the lines of a batch without their separators
-    private byte[] pending; // what a batch decoded beyond the reader's buffer
+    private Batch batch; // the lines of a batch without their separators, and what they decode to
     private int pendingPosition;
     private int pendingLength;
     private boolean checkFirst = true; // check a batch against the alphabet before the JDK: the first one, and the next ones after a failure
     private int failures; // batches the JDK could not take
     private int checkedBatches; // clean batches in a row since checkFirst was set
     private int misses; // line starts where the lines had not the length learnt
+    private boolean exhausted; // the end of the underlying stream was met by carryPartialLine
     private int noBatchBefore; // in encoded: the lines of a failed batch, left to the loops
     int batchesDecoded; // package private for tests
 
@@ -213,11 +245,21 @@ public class Base64InputStream extends InputStream {
         closed = true;
         getBufferRecycler().releaseByteBuffer(1, encoded);
         decodedBuf.release();
+        // Another thread may still be in a read: its arrays are neither recycled nor taken from it
+        if (batch != null && batch.owner == Thread.currentThread()) {
+            if (BufferRecycler.isEnabled()) {
+                _batchRef.set(new SoftReference<>(batch));
+            }
+            batch = null;
+        }
     }
 
     private int read0(final byte[] buffer, final int off, final int len) throws IOException {
         int to = off + len;
         int index = off;
+        if (batch != null && batch.owner != Thread.currentThread()) {
+            batch.owner = null;
+        }
 
         // check if a previous invocation left decoded content
         if (decodedBuf.length() > 0) {
@@ -230,7 +272,7 @@ public class Base64InputStream extends InputStream {
         // or a batch of lines
         if (pendingPosition < pendingLength && index < to) {
             int chunk = Math.min(pendingLength - pendingPosition, to - index);
-            System.arraycopy(pending, pendingPosition, buffer, index, chunk);
+            System.arraycopy(batch.decoded, pendingPosition, buffer, index, chunk);
             pendingPosition += chunk;
             index += chunk;
         }
@@ -253,7 +295,7 @@ public class Base64InputStream extends InputStream {
                     fillStartsLine = encoded[size - 1] == 0x0A;
                 }
                 noBatchBefore = 0;
-                int n = in.read(encoded, 0, encoded.length);
+                int n = exhausted ? EOF : in.read(encoded, 0, encoded.length);
                 if (n == EOF) {
                     eof = true;
 
@@ -380,7 +422,12 @@ public class Base64InputStream extends InputStream {
      *
      * @return the new index in {@code buffer}; {@code position} moved past the lines decoded
      */
-    private int decodeLines(final byte[] buffer, int index, final int to) {
+    private int decodeLines(final byte[] buffer, int index, final int to) throws IOException {
+        // Only when this read needs the next fill anyway: it neither blocks nor fails earlier
+        if (lineLength > 0 && position > 0 && position >= noBatchBefore && to - index > size - position
+                && size - position < Math.max(MIN_BATCH_CHARS, lineLength + separatorLength)) {
+            carryPartialLine();
+        }
         final byte[] enc = encoded;
         final int p = position;
         if (size - p < MIN_BATCH_CHARS || p < noBatchBefore || lineLength == 0 && !learnLineLength(p)) {
@@ -415,20 +462,16 @@ public class Base64InputStream extends InputStream {
             checkedBatches = 0;
             return failed(index, p + lines * stride);
         }
-        if (batch == null || batch.length < lines * length) {
-            // as long as the first batch, or as the longest one: two arrays at most
-            int capacity = batch == null ? lines : maxLines;
-            batch = new byte[capacity * length];
-            Arrays.fill(batch, (byte) 'A');
-            pending = new byte[capacity * length / 4 * 3];
+        if (batch == null || batch.chars.length < lines * length) {
+            batch = takeBatch(lines * length, maxLines * length);
         }
         // the JDK decodes the whole array: after these lines, chars it already took, or 'A's
-        final byte[] chars = batch;
+        final byte[] chars = batch.chars;
         for (int i = 0; i < lines; i++) {
             System.arraycopy(enc, p + i * stride, chars, i * length, length);
         }
         try {
-            BASIC_DECODER.decode(chars, pending);
+            BASIC_DECODER.decode(chars, batch.decoded);
         } catch (IllegalArgumentException e) {
             // not only chars of the alphabet: the next batches are checked before
             checkFirst = true;
@@ -445,10 +488,45 @@ public class Base64InputStream extends InputStream {
         position = p + lines * stride;
         batchesDecoded++;
         int chunk = Math.min(decoded, to - index);
-        System.arraycopy(pending, 0, buffer, index, chunk);
+        System.arraycopy(batch.decoded, 0, buffer, index, chunk);
         pendingPosition = chunk;
         pendingLength = decoded;
         return index + chunk;
+    }
+
+    /**
+     * Moves the few lines left at the end of a fill, the last one often cut, before the bytes of the next fill:
+     * they are then part of a batch, rather than decoded one char at a time. Only from a line start, and not
+     * when they hold a pad, which ends the content, or a byte to warn the monitor of: this comes before
+     * anything more is read from the underlying stream.
+     */
+    private void carryPartialLine() throws IOException {
+        final int left = size - position;
+        if (exhausted || !atLineStart(position) || left == encoded.length) {
+            return;
+        }
+        for (int i = position; i < size; i++) {
+            byte b = encoded[i];
+            if (BASE64_DECODE[b & 0xff] < 0 && b != 0x0D && b != 0x0A && b != 0x20) {
+                return;
+            }
+        }
+        System.arraycopy(encoded, position, encoded, 0, left);
+        position = 0;
+        size = left;
+        noBatchBefore = 0;
+        fillStartsLine = true;
+        int n = in.read(encoded, left, encoded.length - left);
+        if (n == EOF) {
+            exhausted = true;
+        } else {
+            size += n;
+        }
+    }
+
+    // for tests
+    Object batch() {
+        return batch;
     }
 
     private boolean atLineStart(int p) {

@@ -298,8 +298,15 @@ public class RawFieldParser {
         // otherwise "Subj(x)ect" would be read as "Subject"
         int length = raw.length();
         int colon = 0;
-        while (colon < length && raw.byteAt(colon) != ':') {
-            colon++;
+        if (raw instanceof ByteArrayBuffer) {
+            final byte[] bytes = ((ByteArrayBuffer) raw).buffer();
+            while (colon < length && bytes[colon] != ':') {
+                colon++;
+            }
+        } else {
+            while (colon < length && raw.byteAt(colon) != ':') {
+                colon++;
+            }
         }
         if (colon == length) {
             throw new MimeException("Invalid MIME field: no name/value separator found: " +
@@ -519,9 +526,10 @@ public class RawFieldParser {
             } else if (isLineBreak((char) current)) {
                 pos++;
             } else if (CharsetUtil.isWhitespace((char) current)) {
-                cursor.updatePos(pos);
-                skipWhiteSpace(buf, cursor);
-                pos = cursor.getPos();
+                // as skipWhiteSpace, whatever the delimiters
+                do {
+                    pos++;
+                } while (pos < indexTo && CharsetUtil.isWhitespace((char) (buf.byteAt(pos) & 0xff)));
                 inWord = false;
             } else {
                 inWord = true;

@@ -20,7 +20,6 @@
 package org.apache.james.mime4j.stream;
 
 import java.lang.ref.SoftReference;
-import java.util.BitSet;
 
 import org.apache.james.mime4j.MimeException;
 import org.apache.james.mime4j.io.MaxHeaderLengthLimitException;
@@ -46,17 +45,6 @@ public class DefaultFieldBuilder implements FieldBuilder {
             _recyclerRef.set(ref);
         }
         return br;
-    }
-
-    private static final BitSet FIELD_CHARS = new BitSet();
-
-    static {
-        for (int i = 0x21; i <= 0x39; i++) {
-            FIELD_CHARS.set(i);
-        }
-        for (int i = 0x3b; i <= 0x7e; i++) {
-            FIELD_CHARS.set(i);
-        }
     }
 
     private static final int BUFFER_CAPACITY = 4096;
@@ -125,7 +113,7 @@ public class DefaultFieldBuilder implements FieldBuilder {
         String name = field.getName();
         for (int i = 0; i < name.length(); i++) {
             char ch = name.charAt(i);
-            if (!FIELD_CHARS.get(ch)) {
+            if (ch < 0x21 || ch > 0x7e || ch == ':') {
                 throw new MimeException("MIME field name contains illegal characters: "
                         + field.getName());
             }

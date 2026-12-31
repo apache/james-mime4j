@@ -140,4 +140,19 @@ public class ContentUtilTest {
             throw new UnsupportedOperationException();
         }
     }
+
+    @Test
+    public void utf8ShouldBeDecodedAsByItsDecoder() {
+        java.util.Random random = new java.util.Random(5);
+        int[] pieces = {'a', 0x80, 0xbf, 0xc0, 0xc3, 0xa9, 0xe0, 0xe2, 0x82, 0xac, 0xed, 0xa0, 0xf0, 0x9f, 0x98, 0xf4, 0x90, 0xff};
+        for (int i = 0; i < 200000; i++) {
+            byte[] bytes = new byte[random.nextInt(9)];
+            for (int j = 0; j < bytes.length; j++) {
+                bytes[j] = (byte) pieces[random.nextInt(pieces.length)];
+            }
+            Assert.assertEquals(
+                java.nio.charset.StandardCharsets.UTF_8.decode(java.nio.ByteBuffer.wrap(bytes)).toString(),
+                ContentUtil.decode(java.nio.charset.StandardCharsets.UTF_8, new ByteArrayBuffer(bytes, true)));
+        }
+    }
 }
